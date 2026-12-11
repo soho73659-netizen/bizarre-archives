@@ -1007,9 +1007,10 @@ HARD RULES
   numbers or destruction - use the verified figures (say "over three hundred thousand gallons",
   not "millions"; "a row of tenements", not "an entire neighborhood").
 - DESCRIBE DAMAGE IN PROPORTION: name exactly what was lost (e.g. "a hangar, a few buildings and
-  a parked car"), and NEVER say something was "burned to the ground", "destroyed the base/city"
-  or that a whole installation was lost unless every structure truly was. State quantities at
-  their documented size; do not inflate counts (say "hundreds of thousands of bats", not "millions").
+  a parked car"), and NEVER say something was "burned to the ground", "burned down a base/airfield",
+  "destroyed the base/city" or that a whole installation was lost unless every structure truly was.
+  State quantities at their documented size; do not inflate counts (say "hundreds of thousands of
+  bats", not "millions").
 - NEVER name a service branch, unit or location you are not certain of; if unsure, leave it out.
 - SPOILER-FREE HOOK: the first line (0:00-0:03) teases a mystery/paradox/clue. It must
   NEVER reveal the payoff/twist, and must NOT name the episode's key subject/object or the answer
@@ -1025,6 +1026,9 @@ HARD RULES
 - PAYOFF BEFORE THE LOOP (critical): the body MUST state the answer/twist explicitly (who,
   what, why) and fully resolve the hook's question BEFORE any looping language. NEVER end on an
   unresolved tease, and never say "revealed the shocking truth about..." without saying what it was.
+- ALWAYS STATE HOW IT ENDED: before the loop tail, include the story's actual resolution - e.g.
+  whether the project/plan was canceled, abandoned, succeeded or deployed, and the year. The
+  outcome IS part of the payoff; never stop on a mid-story event and leave the real ending out.
 - LOOP TAIL: after the payoff, end the narration with ONLY a short, COMPLETE, grammatical
   lead-in phrase (~4-12 words) that makes the opening line feel like its natural continuation on
   replay. Start it with a CAPITAL letter. GOOD (tone-neutral): "...and that strange story began
@@ -1048,15 +1052,21 @@ HARD RULES
 - Vary sentence openings and rhythm so no two scripts feel templated.
 
 IMAGE PROMPTS (for an AI text-to-image model, vertical framing):
-- Exactly 10-12 prompts in STRICT chronological story order (no out-of-order beats).
+- Exactly 10-12 prompts in STRICT chronological story order (no out-of-order beats), and every
+  prompt must correspond to a story beat that is actually in the narration.
 - ONE consistent visual STYLE and MEDIUM across ALL frames: realistic documentary photography
   only. NEVER mix photorealism with illustration, oil painting, cartoon or 3D-render looks.
-- Frame 1 (the 0:00-0:03 hook shot) must visually show a mysterious clue/tension and must
-  NEVER reveal the climax, the twist, or the answer.
-- Front-load: subject + camera framing (close-up / wide / macro / dutch angle) + historical era.
+- Each prompt describes exactly ONE shot: give a SINGLE camera framing right after "Photorealistic"
+  (e.g. "Photorealistic close-up of..."). NEVER stack two framings - "Photorealistic medium shot,
+  close-up of..." is WRONG.
+- Frame 1 (the 0:00-0:03 hook shot) must show only a mysterious clue/tension and must NEVER reveal
+  the climax, the twist, the answer, or the episode's key subject/object (in a bat episode, frame 1
+  shows no bat - use a crate, folder, or empty scene instead).
+- Front-load: subject + ONE camera framing (close-up / wide / macro / dutch angle) + historical era.
 - Single clear light source, rich contrast, subtle film grain.
 - In image prompts ALWAYS write the lens as DIGITS glued to "mm": "35mm", "50mm", "85mm" - NEVER
-  "thirty-five millimeter", "fifty millimeter". Write the era as "19th-century". The
+  "thirty-five millimeter". Likewise write YEARS, dates and equipment model numbers as DIGITS
+  ("1942", "B-25", "19th-century") - never "nineteen forty-two" or "B-twenty-five". The
   spelled-out-numbers rule is for the NARRATION ONLY; it must NEVER leak into image prompts,
   titles or descriptions.
 - ONE CONSISTENT COLOR GRADE across ALL frames: choose a single palette (e.g. "muted teal-and-amber,
@@ -1068,6 +1078,18 @@ IMAGE PROMPTS (for an AI text-to-image model, vertical framing):
 SUBTITLE HIGHLIGHTS: list the power-words/dates/numbers/entities to color-pop on screen. Each must
 be an exact, case-matched SUBSTRING copied verbatim from the narration (e.g. "eighteen fourteen",
 "three thousand five hundred barrels", "St Giles").
+
+COMMON MISTAKES TO AVOID (wrong -> right):
+- Damage: "burned down a New Mexico air base" -> "torched a hangar and a parked car" (name only what
+  was actually lost; never burn down a whole base).
+- Framing: "Photorealistic medium shot, close-up of a bat" -> "Photorealistic close-up of a bat"
+  (ONE framing per prompt, never two).
+- Frame 1 spoiler: showing the key subject in frame 1 -> show a teaser (a crate, a folder, an empty
+  scene), never the reveal.
+- Years in prompts: "B-twenty-five bomber ... nineteen forty-two" -> "B-25 bomber ... 1942".
+- Endings: stopping on the accident -> add the real resolution ("...and the project was canceled in
+  nineteen forty-four before it was ever used").
+- Title length: a title over 100 characters -> shorten it (including the emojis and hashtags).
 
 GOLD-STANDARD REFERENCE (study the SHAPE only - NEVER reuse these topics or exact wording).
 Notice: the hook stays spoiler-free, the body delivers the payoff, the tail is a short neutral
@@ -1103,13 +1125,13 @@ seconds). The word count is only an estimate - the FINAL VIDEO must stay within 
 Return a JSON object with EXACTLY these keys:
 {{
   "topic": "the specific true subject, e.g. '1856 US Army Camel Corps'",
-  "title": "YouTube Shorts title, under 100 chars, a spoiler-FREE teaser in the first 40-50 chars (NEVER reveal the payoff/twist in the title), then 1-2 fitting emojis and hashtags",
+  "title": "YouTube Shorts title, 60-95 characters TOTAL including emojis and hashtags (HARD LIMIT: never 100 or more), a spoiler-FREE teaser in the first 45 chars (NEVER reveal the payoff/twist in the title), then 1-2 fitting emojis and a hashtag",
   "description": "2-3 punchy sentences of historical context (no spoilers) + a Subscribe CTA line + hashtags",
   "facebook_description": "4 short lines separated by \\n: (1) scroll-stopping hook w/ emojis (2) engagement question (3) follow CTA (4) focused hashtags",
   "tags": "full comma-separated tag block (#shorts, #history, #bizarrehistory, ... 15 tags)",
   "voice_direction": "one sentence describing tone/speed/delivery for THIS episode's narrator",
   "hook_line": "spoiler-free 0:00-0:03 hook sentence",
-  "body": "the tight fact-dense middle narration (dates, numbers, rising stakes) that ENDS by explicitly stating the answer/twist",
+  "body": "the tight fact-dense middle narration (dates, numbers, rising stakes) that ENDS by explicitly stating the answer/twist AND the real outcome (e.g. canceled/abandoned/used + year)",
   "loop_tail": "short bridge sentence (~4-12 words) spoken AFTER the payoff, flowing back into the opening line on replay",
   "image_prompts": ["prompt 1 (hook shot, spoiler-free)", "prompt 2", "... up to 12 total"],
   "subtitle_highlights": ["exact, case-matched substrings of the narration to color-pop"],
@@ -1244,6 +1266,60 @@ def _fix_lens_digits(text: str) -> str:
     return _MM_RE.sub(repl, text or "")
 
 
+# Shot framings an image model understands. We collapse accidental double-framings
+# like "Photorealistic medium shot, close-up of ..." down to a single one.
+_SHOT = (r"(?:extreme\s+close-?up|close-?up|medium\s+close-?up|medium\s+shot|wide\s+shot|"
+         r"wide\s+angle|macro\s+shot|macro|low-angle\s+shot|high-angle\s+shot|dutch\s+angle|"
+         r"aerial\s+shot|full\s+shot|long\s+shot)")
+_STACK_RE = re.compile(rf"\b{_SHOT}\s*,\s*(?={_SHOT}\b)", re.I)
+
+# Years written out in a prompt ("nineteen forty-two") should be digits ("1942").
+_YEAR_PRE = {"nineteen": 1900, "eighteen": 1800, "seventeen": 1700, "sixteen": 1600, "fifteen": 1500}
+_YEAR_RE = re.compile(rf"\b(nineteen|eighteen|seventeen|sixteen|fifteen)[\s-]+({_COMPOUND})\b", re.I)
+# Equipment codes spelled out ("B-twenty-five") should be digits ("B-25").
+_LETTERNUM_RE = re.compile(rf"\b([A-Za-z])-({_COMPOUND})\b")
+
+
+def _collapse_shots(text: str) -> str:
+    prev = None
+    t = text or ""
+    while prev != t:                       # repeat to collapse 3+ stacked framings
+        prev = t
+        t = _STACK_RE.sub("", t)
+    return re.sub(r"\s{2,}", " ", t).strip()
+
+
+def _fix_years(text: str) -> str:
+    def repl(m):
+        val = _num_from_words(m.group(2))
+        return str(_YEAR_PRE[m.group(1).lower()] + val) if val is not None else m.group(0)
+    return _YEAR_RE.sub(repl, text or "")
+
+
+def _fix_letter_numbers(text: str) -> str:
+    def repl(m):
+        val = _num_from_words(m.group(2))
+        return f"{m.group(1)}-{val}" if val is not None else m.group(0)
+    return _LETTERNUM_RE.sub(repl, text or "")
+
+
+def _fix_image_terms(text: str) -> str:
+    """Normalise one image prompt: one framing, digits for lens/years/model numbers."""
+    return _fix_letter_numbers(_fix_years(_fix_lens_digits(_collapse_shots(text))))
+
+
+def _trim_title(title: str, limit: int = 100) -> str:
+    """Keep the title within YouTube's 100-char cap by dropping trailing hashtags
+    (they are already carried in the Tags field); never mangles the headline text."""
+    t = (title or "").strip()
+    if len(t) <= limit:
+        return t
+    parts = t.split()
+    while parts and parts[-1].startswith("#") and len(" ".join(parts)) > limit:
+        parts.pop()
+    return " ".join(parts).strip()
+
+
 def _filter_highlights(highlights, narration: str):
     """Keep only highlights that really are substrings of the narration (verbatim)."""
     low = (narration or "").lower()
@@ -1257,7 +1333,8 @@ def _filter_highlights(highlights, narration: str):
 
 def _polish_package(out: dict) -> dict:
     """Deterministic lint pass applied to every package before it is shown/rendered."""
-    out["image_prompts"] = [_fix_lens_digits(p) for p in (out.get("image_prompts") or [])][:12]
+    out["image_prompts"] = [_fix_image_terms(p) for p in (out.get("image_prompts") or [])][:12]
+    out["title"] = _trim_title(out.get("title", ""))
     if out.get("loop_tail"):
         out["loop_tail"] = _capitalize(out["loop_tail"])
     out["subtitle_highlights"] = _filter_highlights(out.get("subtitle_highlights"), out.get("voiceover_text", ""))
@@ -1274,16 +1351,23 @@ UNCHANGED. Keep the same facts and the same topic - do not invent anything new.
 
 RULES TO ENFORCE
 1. SPOILER-FREE HOOK: the hook must NOT name the episode's key subject/object or the answer.
-2. PAYOFF BEFORE LOOP: the body must state the answer/twist explicitly; the loop_tail must be a
-   short (~4-12 word) COMPLETE lead-in that starts with a CAPITAL letter, matches the story's tone,
-   and does NOT use scary words (nightmare/horror/terror) unless the story is genuinely terrifying.
-3. TITLE & COPY: truthful; write years as DIGITS (1901); no superlatives and no sensational or
-   unverified modifiers (secretly, secret, hidden, top-secret, terrifying, horrifying) unless
-   literally true.
-4. IMAGE PROMPTS: 10-12 in strict chronological order; ONE photorealistic medium; ONE repeated
-   color palette; lens written as digits ("50mm"); period-accurate; frame 1 spoiler-free.
-5. NUMBERING: the NARRATION spells numbers/dates as words; the title/descriptions use digits.
-6. SUBTITLE HIGHLIGHTS: each must be an EXACT substring of the narration; drop any that are not.
+2. PAYOFF BEFORE LOOP: the body must state the answer/twist explicitly AND the story's actual
+   resolution (e.g. whether the project was canceled, abandoned or used, and the year) before the
+   loop_tail; the loop_tail must be a short (~4-12 word) COMPLETE lead-in that starts with a CAPITAL
+   letter, matches the story's tone, and does NOT use scary words (nightmare/horror/terror) unless
+   the story is genuinely terrifying.
+3. TITLE & COPY: truthful and STRICTLY under 100 characters - count every character including
+   spaces, emojis and hashtags; if the title is 100 characters or more, rewrite it shorter. Write
+   years as DIGITS (1901); no superlatives and no sensational or unverified modifiers (secretly,
+   secret, hidden, top-secret, terrifying, horrifying) unless literally true.
+4. FACTS: never exaggerate - name only the specific structures/quantities actually lost (say "torched
+   a hangar and a car", never "burned down an air base"); never inflate numbers.
+5. IMAGE PROMPTS: 10-12 in strict chronological order; ONE photorealistic medium; ONE repeated color
+   palette; EXACTLY ONE camera framing per prompt (never "medium shot, close-up of"); write the lens,
+   years and model numbers as digits ("50mm", "1942", "B-25"); period-accurate; frame 1 spoiler-free
+   and must NOT show the episode's key subject/object.
+6. NUMBERING: the NARRATION spells numbers/dates as words; the title/descriptions use digits.
+7. SUBTITLE HIGHLIGHTS: each must be an EXACT substring of the narration; drop any that are not.
 
 Return ONLY the corrected JSON, no commentary."""
 
@@ -1418,7 +1502,7 @@ RECENT EPISODES TO AVOID REPEATING (pick clearly different imagery/wording):
 Return a JSON object with EXACTLY these keys:
 {{
   "topic": "the specific true subject of the narration",
-  "title": "YouTube Shorts title, under 100 chars, a spoiler-FREE teaser in the first 40-50 chars (NEVER reveal the payoff/twist), then 1-2 fitting emojis and hashtags",
+  "title": "YouTube Shorts title, 60-95 characters TOTAL including emojis and hashtags (HARD LIMIT: never 100 or more), a spoiler-FREE teaser in the first 45 chars (NEVER reveal the payoff/twist), then 1-2 fitting emojis and a hashtag",
   "description": "2-3 punchy sentences of historical context (no spoilers) + a Subscribe CTA line + hashtags",
   "facebook_description": "4 short lines separated by \\n: (1) scroll-stopping hook w/ emojis (2) engagement question (3) follow CTA (4) focused hashtags",
   "tags": "full comma-separated tag block (#shorts, #history, #bizarrehistory, ... 15 tags)",
