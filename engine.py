@@ -1012,26 +1012,31 @@ HARD RULES
   their documented size; do not inflate counts (say "hundreds of thousands of bats", not "millions").
 - NEVER name a service branch, unit or location you are not certain of; if unsure, leave it out.
 - SPOILER-FREE HOOK: the first line (0:00-0:03) teases a mystery/paradox/clue. It must
-  NEVER reveal the payoff/twist.
+  NEVER reveal the payoff/twist, and must NOT name the episode's key subject/object or the answer
+  - keep it intriguing with a vague phrase (e.g. say "an unlikely weapon", NOT "camels").
 - ACCURATE, NON-CLICKBAIT TITLE: the title must be truthful. NEVER use a superlative
   ("deadliest", "worst", "most dangerous", "greatest") unless it is literally and
-  verifiably true. Prefer vivid-but-accurate phrasing ("the strangest", "the most
-  chaotic") only when the facts support it; otherwise describe the subject plainly.
+  verifiably true, and NEVER add unverified modifiers like "secretly", "hidden" or "top-secret"
+  unless the event truly was covert. Prefer vivid-but-accurate wording; otherwise describe the
+  subject plainly.
 - Tight, fact-dense body: short punchy sentences, exact dates and numbers, rising stakes.
 - PAYOFF BEFORE THE LOOP (critical): the body MUST state the answer/twist explicitly (who,
   what, why) and fully resolve the hook's question BEFORE any looping language. NEVER end on an
   unresolved tease, and never say "revealed the shocking truth about..." without saying what it was.
-- LOOP TAIL: after the payoff, end the narration with ONLY a short lead-in phrase (~4-12 words)
-  that makes the opening line feel like its natural continuation on replay (e.g. end on
-  "...and the whole nightmare began when"). NEVER repeat, quote or include the opening line
-  inside the narration - the hook is spoken once, at the very start, and the video loop handles
-  the repeat. Do not introduce new suspense.
+- LOOP TAIL: after the payoff, end the narration with ONLY a short, COMPLETE, grammatical
+  lead-in phrase (~4-12 words) that makes the opening line feel like its natural continuation on
+  replay. GOOD: "...and the whole nightmare began when" / "...and that strange saga began when".
+  BAD (never do this): "...when the War Department realized that" (dangling, unfinished sentence
+  that teases a reveal), or "only to discover that...". NEVER repeat, quote or include the opening
+  line inside the narration, never end on a teased reveal, and never leave a drifting clause - the
+  hook is spoken once, at the very start, and the video loop handles the repeat.
 - The narration (hook_line + body + loop_tail) is read ONCE, top to bottom - never append the
   hook again anywhere in it.
 - Total spoken narration must land within 30-50 seconds when read aloud (~90-150 words).
 - Written to be SPOKEN by a TTS narrator: no stage directions, no bracketed tags, no "(pause)".
-- Write ALL dates, years and numbers as WORDS, not digits (e.g. "October seventeenth, eighteen
-  fourteen", "three thousand five hundred barrels") so the narrator never misreads them.
+- Narrator numbers: in the NARRATION (hook, body, tail) write all dates, years and numbers as
+  WORDS, not digits (e.g. "October seventeenth, eighteen fourteen", "three thousand five hundred
+  barrels") so the narrator never misreads them. This applies to the NARRATION ONLY.
 - NO emojis anywhere in narration or subtitle text.
 - Vary sentence openings and rhythm so no two scripts feel templated.
 
@@ -1043,6 +1048,9 @@ IMAGE PROMPTS (for an AI text-to-image model, vertical framing):
   NEVER reveal the climax, the twist, or the answer.
 - Front-load: subject + camera framing (close-up / wide / macro / dutch angle) + historical era.
 - Single clear light source, realistic lens (35mm / 50mm / 85mm), rich contrast, subtle film grain.
+- In image prompts (UNLIKE the narration) use normal digits and standard camera/era terms -
+  "35mm lens", "50mm lens", "19th-century" - these parse cleanly in an image model; do NOT spell
+  them out as words.
 - ONE CONSISTENT COLOR GRADE across ALL frames: choose a single palette (e.g. "muted teal-and-amber,
   high contrast") and repeat it in every prompt. Do not mix black-and-white with color unless the
   entire set is deliberately black-and-white.
@@ -1130,6 +1138,38 @@ def _drop_repeated_hook(tail: str, hook: str) -> str:
     return t_norm[:pos].strip(" .,!?;:-\u2013")
 
 
+# A loop tail must END as a complete lead-in fragment (e.g. "...and then it all began
+# when"). A tail ending on one of these subordinators is a dangling, unfinished clause
+# that teases a reveal (e.g. "...the War Department realized that") and glues nonsense
+# onto the opening line on replay.
+_DANGLE_END = re.compile(
+    r"\b(that|which|who|whom|because|although|though|whereas|unless|until|since|as|if|"
+    r"while|so)\s*[.]*$", re.I)
+_SUBORD = re.compile(
+    r"\b(when|where|because|after|before|as|since|although|though|while|if)\b",
+    re.I)
+
+
+def _clean_loop_tail(tail: str) -> str:
+    """Trim a dangling, ungrammatical terminal clause from the loop tail.
+
+    Only fires when the tail literally ends on a dangling subordinator; in that case it
+    cuts back to the last complete lead-in fragment. If no clean fragment remains it is
+    left untouched (never blanks the tail).
+    """
+    if not tail:
+        return tail
+    t = re.sub(r"\s+", " ", tail).strip()
+    if not _DANGLE_END.search(t):
+        return t
+    subs = list(_SUBORD.finditer(t))
+    if subs:
+        cand = t[:subs[-1].start()].strip(" ,;:-\u2013")
+        if len(cand.split()) >= 4 and not _DANGLE_END.search(cand):
+            return cand
+    return t
+
+
 def write_script(genre_choice=None, persona_choice=None, custom_topic=None,
                  api_key=None, model=None) -> dict:
     api_key = api_key or GEMINI_API_KEY
@@ -1161,6 +1201,9 @@ def write_script(genre_choice=None, persona_choice=None, custom_topic=None,
     # Safety net: if the model pasted the opening line into the tail, remove it so the
     # narrator reads the hook only once (the video loop handles the repeat).
     tail = _drop_repeated_hook(tail, hook)
+    # Safety net: trim a dangling, unfinished terminal clause (e.g. "...realized that")
+    # that would otherwise glue nonsense onto the opening line on replay.
+    tail = _clean_loop_tail(tail)
     voiceover = " ".join(x for x in (hook, body, tail) if x).strip()
 
     prompts = [p for p in (data.get("image_prompts") or []) if p]
