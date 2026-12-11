@@ -943,6 +943,9 @@ LOOPS seamlessly so viewers rewatch.
 
 HARD RULES
 - One specific TRUE historical subject per episode. No fiction, no mixing two stories.
+- ACCURACY FIRST: use only well-documented facts you are genuinely confident about. Never guess
+  a specific date, location, branch of service, quantity, or name - if unsure, use a general
+  phrasing or leave it out. Keep the chronology correct. Prefer understatement to exaggeration.
 - FIDELITY: stick to well-documented facts and figures. Never invent intermediary steps,
   unnamed characters, quotes or details, and NEVER exaggerate the scale of events, numbers,
   casualties or destruction - use the verified figures (say "over three hundred thousand
@@ -953,9 +956,13 @@ HARD RULES
 - PAYOFF BEFORE THE LOOP (critical): the body MUST state the answer/twist explicitly (who,
   what, why) and fully resolve the hook's question BEFORE any looping language. NEVER end on an
   unresolved tease, and never say "revealed the shocking truth about..." without saying what it was.
-- LOOP TAIL: only AFTER the payoff is spoken, end with a SHORT bridge (~4-12 words) that flows
-  GRAMMATICALLY into the opening line on replay (e.g. bridge "...and it all began when you" +
-  opening "Imagine walking down a London street..."). Do not introduce new suspense.
+- LOOP TAIL: after the payoff, end the narration with ONLY a short lead-in phrase (~4-12 words)
+  that makes the opening line feel like its natural continuation on replay (e.g. end on
+  "...and the whole nightmare began when"). NEVER repeat, quote or include the opening line
+  inside the narration - the hook is spoken once, at the very start, and the video loop handles
+  the repeat. Do not introduce new suspense.
+- The narration (hook_line + body + loop_tail) is read ONCE, top to bottom - never append the
+  hook again anywhere in it.
 - Total spoken narration must land within 30-50 seconds when read aloud (~90-150 words).
 - Written to be SPOKEN by a TTS narrator: no stage directions, no bracketed tags, no "(pause)".
 - Write ALL dates, years and numbers as WORDS, not digits (e.g. "October seventeenth, eighteen
@@ -998,7 +1005,7 @@ NARRATION LENGTH: aim for roughly 95-140 words total so the voiceover lands at {
 Return a JSON object with EXACTLY these keys:
 {{
   "topic": "the specific true subject, e.g. '1856 US Army Camel Corps'",
-  "title": "YouTube Shorts title, under 100 chars, hook in first 40-50 chars, then 1-2 fitting emojis and hashtags",
+  "title": "YouTube Shorts title, under 100 chars, a spoiler-FREE teaser in the first 40-50 chars (NEVER reveal the payoff/twist in the title), then 1-2 fitting emojis and hashtags",
   "description": "2-3 punchy sentences of historical context (no spoilers) + a Subscribe CTA line + hashtags",
   "facebook_description": "4 short lines separated by \\n: (1) scroll-stopping hook w/ emojis (2) engagement question (3) follow CTA (4) focused hashtags",
   "tags": "full comma-separated tag block (#shorts, #history, #bizarrehistory, ... 15 tags)",
@@ -1009,7 +1016,7 @@ Return a JSON object with EXACTLY these keys:
   "image_prompts": ["prompt 1 (hook shot, spoiler-free)", "prompt 2", "... up to 12 total"],
   "subtitle_highlights": ["exact, case-matched substrings of the narration to color-pop"],
   "motion_notes": [{{"segment": "0:00-0:03", "motion": "image motion idea", "sfx": "sound effect idea"}}],
-  "ai_disclosure": "YES or NO + one-line reason for the YouTube 'altered/synthetic content' box"
+  "ai_disclosure": "Always start with YES, then one line naming BOTH the AI narration audio AND the AI-generated photorealistic visuals (for the YouTube 'altered/synthetic content' box)"
 }}
 """
 
@@ -1028,6 +1035,34 @@ def _clean_narration(text: str) -> str:
     text = re.sub(r"\([^)]*\)", "", text or "")      # drop any parenthetical stage tags
     text = re.sub(r"\[[^\]]*\]", "", text)
     return _strip_emojis(text).strip()
+
+
+def _drop_repeated_hook(tail: str, hook: str) -> str:
+    """Security net for the loop tail.
+
+    Some models wrongly paste the opening line into the loop tail, which makes the
+    TTS narrator read the hook twice per video. If the hook (or a long word-for-word
+    prefix of it) appears inside the tail, cut everything from there on so the hook is
+    spoken once, at the very start, and the video loop handles the repeat.
+    """
+    if not tail or not hook:
+        return tail
+    t_norm = re.sub(r"\s+", " ", tail).strip()
+    h_norm = re.sub(r"\s+", " ", hook).strip()
+    if len(h_norm.split()) < 4:
+        return tail
+    low_t, low_h = t_norm.lower(), h_norm.lower()
+    pos = low_t.find(low_h)
+    if pos == -1:
+        words = low_h.split()
+        for n in range(len(words) - 1, 4, -1):
+            frag = " ".join(words[:n])
+            pos = low_t.find(frag)
+            if pos != -1:
+                break
+        else:
+            return tail
+    return t_norm[:pos].strip(" .,!?;:-\u2013")
 
 
 def write_script(genre_choice=None, persona_choice=None, custom_topic=None,
@@ -1058,6 +1093,9 @@ def write_script(genre_choice=None, persona_choice=None, custom_topic=None,
     hook = _clean_narration(data.get("hook_line", ""))
     body = _clean_narration(data.get("body", ""))
     tail = _clean_narration(data.get("loop_tail", ""))
+    # Safety net: if the model pasted the opening line into the tail, remove it so the
+    # narrator reads the hook only once (the video loop handles the repeat).
+    tail = _drop_repeated_hook(tail, hook)
     voiceover = " ".join(x for x in (hook, body, tail) if x).strip()
 
     prompts = [p for p in (data.get("image_prompts") or []) if p]
@@ -1079,6 +1117,133 @@ def write_script(genre_choice=None, persona_choice=None, custom_topic=None,
         "body": body,
         "loop_tail": tail,
         "voiceover_text": voiceover,
+        "image_prompts": prompts,
+        "subtitle_highlights": highlights,
+        "motion_notes": data.get("motion_notes", []),
+        "ai_disclosure": data.get("ai_disclosure", ""),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Fallback: build the episode around a script the USER already wrote/pasted.
+# Lets the user hand in a finished voiceover (with or without timestamps such as
+# "[0:00 - 0:03 | HOOK]" and "[Audio/Voice Direction: ...]" lines) and still get
+# every other deliverable auto-generated, with the narration kept verbatim.
+# ---------------------------------------------------------------------------
+
+_NARRATION_SYSTEM = """You are the head writer for "Bizarre Archives", a short-form vertical
+(9:16) historical micro-documentary channel for a US/Western audience, written in natural
+idiomatic American English.
+
+The episode's NARRATION is ALREADY WRITTEN and provided by the user. Do NOT rewrite, shorten,
+expand, reorder, censor or alter it in any way. Copy it into "voiceover_text" EXACTLY as given.
+Your job is ONLY to produce the surrounding deliverables that match what the narration actually
+says (same facts, same chronology). Never add facts, dates, numbers or claims the narration does
+not contain, and never exaggerate scale or damage.
+
+IMAGE PROMPTS (for an AI text-to-image model, vertical framing):
+- Exactly 10-12 prompts in STRICT chronological order matching the narration's story beats.
+- ONE consistent visual STYLE and MEDIUM across ALL frames: realistic documentary photography
+  only. NEVER mix photorealism with illustration, oil painting, cartoon or 3D-render looks.
+- ONE CONSISTENT COLOR GRADE across ALL frames: repeat the SAME palette wording in every prompt.
+- Frame 1 must visually show a mysterious clue/tension and NEVER reveal the climax or answer.
+- Front-load: subject + camera framing (close-up / wide / macro) + historical era.
+- Single clear light source, realistic lens (35mm / 50mm / 85mm), subtle film grain.
+- PERIOD-ACCURATE details and lighting (no anachronisms). On-screen text must be in short quotes.
+
+SUBTITLE HIGHLIGHTS: list the power-words/dates/numbers/entities to color-pop. Each must be an
+exact, case-matched SUBSTRING copied verbatim from the narration.
+
+Return ONLY valid JSON matching the requested schema. No commentary.
+"""
+
+_NARRATION_USER = """Here is today's narration (ALREADY WRITTEN - keep it EXACTLY, do not change it):
+
+\"\"\"
+{narration}
+\"\"\"
+
+SUB-GENRE: {genre}
+NARRATOR PERSONA: {persona}
+
+RECENT EPISODES TO AVOID REPEATING (pick clearly different imagery/wording):
+{recent}
+
+Return a JSON object with EXACTLY these keys:
+{{
+  "topic": "the specific true subject of the narration",
+  "title": "YouTube Shorts title, under 100 chars, a spoiler-FREE teaser in the first 40-50 chars (NEVER reveal the payoff/twist), then 1-2 fitting emojis and hashtags",
+  "description": "2-3 punchy sentences of historical context (no spoilers) + a Subscribe CTA line + hashtags",
+  "facebook_description": "4 short lines separated by \\n: (1) scroll-stopping hook w/ emojis (2) engagement question (3) follow CTA (4) focused hashtags",
+  "tags": "full comma-separated tag block (#shorts, #history, #bizarrehistory, ... 15 tags)",
+  "voice_direction": "one sentence describing tone/speed/delivery for THIS episode's narrator",
+  "voiceover_text": "the narration copied EXACTLY as provided above",
+  "image_prompts": ["prompt 1 (hook shot, spoiler-free)", "prompt 2", "... up to 12 total"],
+  "subtitle_highlights": ["exact, case-matched substrings of the narration to color-pop"],
+  "motion_notes": [{{"segment": "0:00-0:03", "motion": "image motion idea", "sfx": "sound effect idea"}}],
+  "ai_disclosure": "Always start with YES, then one line naming BOTH the AI narration audio AND the AI-generated photorealistic visuals"
+}}
+"""
+
+
+def _clean_pasted_narration(text: str) -> str:
+    """Turn a pasted script (may include timestamps / [direction] tags) into plain narration."""
+    t = text or ""
+    t = re.sub(r"\[[^\]]*\]", " ", t)     # [0:00 - 0:03 | HOOK], [Audio/Voice Direction: ...]
+    t = re.sub(r"\([^)]*\)", " ", t)
+    t = re.sub(r"\b\d{1,2}:\d{2}(?:\s*[-\u2013]\s*\d{1,2}:\d{2})?\b", " ", t)  # stray timestamps
+    t = _strip_emojis(t)
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def script_from_narration(narration_text, genre_choice=None, persona_choice=None,
+                          api_key=None, model=None) -> dict:
+    """Build the full episode package from a narration the user already wrote.
+
+    The narration is kept VERBATIM (timestamps/direction tags stripped); only the
+    surrounding deliverables (title, descriptions, tags, image prompts, highlights,
+    disclosure) are generated by the model.
+    """
+    api_key = api_key or GEMINI_API_KEY
+    model = model or GEMINI_MODEL
+    if not api_key:
+        raise LLMError("No GEMINI_API_KEY set. Add it in Settings as a secret, then retry.")
+
+    narration = _clean_pasted_narration(narration_text)
+    if not narration:
+        raise LLMError("No narration text was provided.")
+
+    rot = pick_rotation()
+    genre = genre_choice if genre_choice and genre_choice != "Auto (rotate)" else rot["genre"]["name"]
+    genre_obj = next((g for g in GENRES if g["name"] == genre), rot["genre"])
+    persona = persona_choice if persona_choice and persona_choice != "Auto (rotate)" else rot["persona"]["name"]
+    persona_obj = persona_by_name(persona) or rot["persona"]
+
+    user = _NARRATION_USER.format(
+        narration=narration, genre=genre, persona=persona, recent=recent_topics_text(),
+    )
+    data = gemini_generate_json(_NARRATION_SYSTEM, user, api_key, model, temperature=1.0)
+
+    # Never let the model rewrite the narration: always use the user's own cleaned text.
+    prompts = [p for p in (data.get("image_prompts") or []) if p]
+    highlights = [h for h in (data.get("subtitle_highlights") or []) if h]
+
+    return {
+        "topic": data.get("topic", genre),
+        "genre": genre,
+        "persona": persona_obj["name"],
+        "voice": persona_obj["voice"],
+        "rate": persona_obj["rate"],
+        "pitch": persona_obj["pitch"],
+        "voice_direction": data.get("voice_direction", ""),
+        "title": data.get("title", ""),
+        "description": data.get("description", ""),
+        "facebook_description": data.get("facebook_description", ""),
+        "tags": data.get("tags", ""),
+        "hook_line": "",
+        "body": narration,
+        "loop_tail": "",
+        "voiceover_text": narration,
         "image_prompts": prompts,
         "subtitle_highlights": highlights,
         "motion_notes": data.get("motion_notes", []),

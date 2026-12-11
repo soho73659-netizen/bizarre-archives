@@ -32,7 +32,8 @@ _load_secrets()
 
 # engine reads env vars at import time, so import only after secrets are applied
 from engine import (  # noqa: E402
-    GEMINI_API_KEY, GENRES, PERSONAS, VOICES, recent, record, write_script, run_episode,
+    GEMINI_API_KEY, GENRES, PERSONAS, VOICES, recent, record,
+    write_script, run_episode, script_from_narration,
 )
 
 GENRE_OPTS = ["Auto (rotate)"] + [g["name"] for g in GENRES]
@@ -100,11 +101,22 @@ with st.sidebar:
         "Force an exact topic (optional)",
         placeholder="e.g. the 1816 Year Without a Summer",
     )
+    use_pasted = st.checkbox("I already have a voiceover script to paste")
+    pasted_script = ""
+    if use_pasted:
+        pasted_script = st.text_area(
+            "Paste your voiceover (timestamps & [direction] tags are fine — they get removed)",
+            height=180,
+            placeholder="[0:00 - 0:03 | HOOK]\nIn February 1980, an eight-year-old boy…",
+        )
     key_in = st.text_input(
         "Gemini API key (only needed if you did NOT set it in Secrets)",
         type="password",
     )
-    write_btn = st.button("① Write today's script", type="primary")
+    write_btn = st.button(
+        "① Build the episode from my script" if use_pasted else "① Write today's script",
+        type="primary",
+    )
     st.divider()
     with st.expander("📚 Recent episodes (no-repeat memory)"):
         eps = recent(12)
@@ -123,15 +135,28 @@ if write_btn:
             "No Gemini API key found. Paste one in the sidebar, or add `GEMINI_API_KEY` "
             "in this app's Settings → Secrets."
         )
+    elif use_pasted and not pasted_script.strip():
+        st.error(
+            "Paste your voiceover script in the sidebar first, or uncheck "
+            "‘I already have a voiceover script to paste’."
+        )
     else:
-        with st.spinner("Writing the script…"):
+        with st.spinner("Building the episode…"):
             try:
-                s = write_script(
-                    genre_choice=genre,
-                    persona_choice=persona,
-                    custom_topic=custom_topic or None,
-                    api_key=api_key,
-                )
+                if use_pasted:
+                    s = script_from_narration(
+                        pasted_script,
+                        genre_choice=genre,
+                        persona_choice=persona,
+                        api_key=api_key,
+                    )
+                else:
+                    s = write_script(
+                        genre_choice=genre,
+                        persona_choice=persona,
+                        custom_topic=custom_topic or None,
+                        api_key=api_key,
+                    )
             except Exception as exc:  # noqa: BLE001
                 st.error(f"Script writing failed: {exc}")
                 st.stop()
