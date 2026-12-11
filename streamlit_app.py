@@ -39,6 +39,47 @@ GENRE_OPTS = ["Auto (rotate)"] + [g["name"] for g in GENRES]
 PERSONA_OPTS = ["Auto (rotate)"] + [p["name"] for p in PERSONAS]
 VOICE_OPTS = VOICES
 
+_REVIEW_INSTRUCTIONS = """You are reviewing a short-form, vertical (9:16) historical micro-documentary
+script for the channel "Bizarre Archives" (30-50 seconds, US/Western audience).
+Give SPECIFIC, prioritized, actionable fixes.
+
+Check, in this order:
+1. HOOK - does the opening line grab attention in 3 seconds without spoiling the payoff?
+2. PAYOFF - is the answer/twist stated EXPLICITLY before the loop line? Flag any line that
+   teases a reveal ("revealed the shocking truth about...") without delivering it.
+3. LENGTH - will the voiceover land in 30-50 seconds (~90-150 words)?
+4. GRAMMAR & TTS - are dates/numbers written out in words for a narrator? Any awkward phrasing?
+5. FACTS - any unsupported claims, wrong dates, or invented details?
+6. IMAGE PROMPTS - exact count (10-12), story order, one CONSISTENT color palette, period-accurate,
+   no spoilers in frame 1?
+7. HIGHLIGHTS - are they exact substrings of the voiceover?
+Put the single most important fix first, then the rest. Quote the exact line you would change."""
+
+
+def _review_bundle(ss) -> str:
+    """Bundle the whole generated package + review prompt into one copyable text block."""
+    def v(k):
+        return ss[k] if k in ss else ""
+    parts = [
+        "=== BIZARRE ARCHIVES - EPISODE PACKAGE (for review) ===",
+        f"Topic: {v('topic')}",
+        f"Narrator voice: {v('voice')}",
+        f"Voice direction: {v('voice_direction')}",
+        "",
+        "--- YouTube title ---", v("title"),
+        "--- YouTube description ---", v("description"),
+        "--- Facebook Reels description ---", v("facebook_description"),
+        "--- Tags ---", v("tags"),
+        "--- Voiceover script (what gets narrated) ---", v("voiceover_text"),
+        "--- Image prompts (one per line, in story order) ---", v("image_prompts_text"),
+        "--- Subtitle highlights ---", v("highlights_text"),
+        "--- AI disclosure ---", v("ai_disclosure"),
+        "",
+        "=== REVIEW INSTRUCTIONS (for the reviewing AI) ===",
+        _REVIEW_INSTRUCTIONS,
+    ]
+    return "\n".join(parts)
+
 st.title("🗂️ Bizarre Archives — One-Click Shorts Factory")
 st.caption(
     "Write the script, review it, then render the final 1080×1920 video with captions, "
@@ -126,6 +167,18 @@ if st.session_state.script:
     st.text_area("[Step 6] Image prompts (one per line)", key="image_prompts_text", height=230)
     st.text_input("[Step 7] Highlighted words / dates / numbers (comma-separated)", key="highlights_text")
     st.text_input("[Step 8] AI disclosure note", key="ai_disclosure")
+
+    st.divider()
+    st.subheader("📋 Copy or download the script (second opinion)")
+    st.caption(
+        "Hand this to any AI to check the script BEFORE you render. "
+        "It bundles every deliverable plus ready-made review instructions at the end."
+    )
+    review_text = _review_bundle(st.session_state)
+    st.download_button("⬇️ Download script (.txt)", review_text,
+                       file_name="bizarre-archives-script.txt", mime="text/plain")
+    st.code(review_text, language=None)
+    st.caption("Tip: tap the copy icon in the top-right corner of the box above to copy everything at once.")
 
     st.divider()
     render_btn = st.button("② Render video (one tap)", type="primary")
