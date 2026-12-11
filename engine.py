@@ -106,24 +106,77 @@ def _extract_json(text: str) -> dict:
     raise LLMError("Could not parse JSON from model response")
 
 
-# Google retires model names over time and new accounts only get the newest ones,
-# so if the requested model is unavailable we transparently fall back through a list.
+# Google retires model names over time and new accounts only get the newest ones.
+# Instead of trusting a hardcoded list, we ASK the API which models this key can use
+# (ListModels) and prefer the newest flash / flash-lite text models. The static list
+# below is only a last-resort guess if the discovery call itself fails.
 GEMINI_FALLBACK_MODELS = [
-    "gemini-4-hydrogen",
-    "gemini-3.8-flash",
-    "gemini-3.5-flash",
     "gemini-3.5-flash-lite",
+    "gemini-3.5-flash",
     "gemini-2.5-flash",
 ]
 _working_model = None
+_available_models = None
+
+# single-purpose model families that are never used for writing the script text
+_SPECIAL_MODELS = (
+    "tts", "image", "transcribe", "embedding", "aqa", "robotics", "computer-use",
+    "deep-research", "lyria", "nano-banana", "antigravity", "veo", "vision",
+)
 
 
-def _model_chain(model: str):
-    """Requested model first, then any known-good alternatives (deduped)."""
+def _discover_models(api_key: str):
+    """Return the model names this key can call for generateContent, best-first."""
+    global _available_models
+    if _available_models is not None:
+        return _available_models
+    names = []
+    try:
+        r = requests.get("https://generativelanguage.googleapis.com/v1beta/models",
+                         params={"key": api_key}, timeout=30, proxies=PROXIES)
+        if r.status_code == 200:
+            for m in r.json().get("models", []):
+                if "generateContent" not in (m.get("supportedGenerationMethods") or []):
+                    continue
+                n = (m.get("name", "") or "").split("/")[-1]
+                if n and "embedding" not in n and "aqa" not in n:
+                    names.append(n)
+    except Exception:
+        pass
+
+    def rank(n):
+        # General text models first ("-latest" aliases and plain flash/flash-lite),
+        # single-purpose models (image / tts / transcribe / etc.) only as a last resort.
+        if any(s in n for s in _SPECIAL_MODELS):
+            return (1, n)
+        if n.endswith("-latest") or "flash-lite" in n:
+            return (0, "0" + n)
+        if "flash" in n:
+            return (0, "1" + n)
+        if "pro" in n:
+            return (0, "2" + n)
+        return (0, "3" + n)
+
+    names.sort(key=rank)
+    _available_models = names
+    return names
+
+
+def _model_chain(model: str, api_key: str = None):
+    """Requested model first, then live-discovered models, then the static fallback list."""
     chain = []
-    for m in ([_working_model] if _working_model else []) + [model] + GEMINI_FALLBACK_MODELS:
+
+    def add(m):
         if m and m not in chain:
             chain.append(m)
+
+    add(_working_model)
+    add(model)
+    if api_key:
+        for m in _discover_models(api_key):
+            add(m)
+    for m in GEMINI_FALLBACK_MODELS:
+        add(m)
     return chain
 
 
@@ -142,7 +195,7 @@ def gemini_generate_json(system: str, user: str, api_key: str, model: str,
         },
     }
     last_err = None
-    for m in _model_chain(model):
+    for m in _model_chain(model, api_key):
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent"
         r = requests.post(url, params={"key": api_key}, json=body,
                           timeout=timeout, proxies=PROXIES)
