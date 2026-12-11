@@ -33,22 +33,28 @@ _load_secrets()
 # engine reads env vars at import time, so import only after secrets are applied
 from engine import (  # noqa: E402
     GEMINI_API_KEY, GENRES, PERSONAS, VOICES, recent, record,
-    write_script, run_episode, script_from_narration,
+    write_script, run_episode, script_from_narration, BACKEND as IMAGE_BACKEND,
 )
 
 GENRE_OPTS = ["Auto (rotate)"] + [g["name"] for g in GENRES]
 PERSONA_OPTS = ["Auto (rotate)"] + [p["name"] for p in PERSONAS]
 VOICE_OPTS = VOICES
 
+_IMAGE_ENGINE_LABELS = {
+    "cloudflare": "⚡ FLUX (Cloudflare) — fast",
+    "pollinations": "🐢 Pollinations — free, slower",
+    "huggingface": "Hugging Face",
+}
+
 _REVIEW_INSTRUCTIONS = """You are reviewing a short-form, vertical (9:16) historical micro-documentary
-script for the channel "Bizarre Archives" (30-50 seconds, US/Western audience).
+script for the channel "Bizarre Archives" (30-45 seconds, US/Western audience).
 Give SPECIFIC, prioritized, actionable fixes.
 
 Check, in this order:
 1. HOOK - does the opening line grab attention in 3 seconds without spoiling the payoff?
 2. PAYOFF - is the answer/twist stated EXPLICITLY before the loop line? Flag any line that
    teases a reveal ("revealed the shocking truth about...") without delivering it.
-3. LENGTH - will the voiceover land in 30-50 seconds (~90-150 words)?
+3. LENGTH - will the voiceover land in 30-45 seconds (~90-120 words)?
 4. GRAMMAR & TTS - are dates/numbers written out in words for a narrator? Any awkward phrasing?
 5. FACTS - any unsupported claims, wrong dates, invented details, or EXAGGERATED scale
    (too many gallons/millions, overblown destruction)?
@@ -95,6 +101,7 @@ if "script" not in st.session_state:
 # ------------------------------------------------------------------ setup sidebar
 with st.sidebar:
     st.header("Episode setup")
+    st.caption(f"Image engine: {_IMAGE_ENGINE_LABELS.get(IMAGE_BACKEND, IMAGE_BACKEND)}")
     genre = st.selectbox("Sub-genre", GENRE_OPTS, index=0)
     persona = st.selectbox("Narrator persona", PERSONA_OPTS, index=0)
     custom_topic = st.text_input(
