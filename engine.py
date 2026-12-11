@@ -1,0 +1,1125 @@
+"""
+Bizarre Archives - single-file engine.
+
+Merged, self-contained version of the core/* modules so the whole backend can be
+deployed as one file (e.g. pasted straight into a GitHub repo).
+
+Provides: config constants, Gemini script writing, topic rotation, free image
+generation (Cloudflare FLUX / Pollinations), Edge-TTS voiceover, ASS captions,
+procedural SFX + music bed, and the FFmpeg video assembler.
+"""
+import asyncio
+import base64
+import json
+import os
+import random
+import re
+import shutil
+import subprocess
+import threading
+import time
+import urllib.parse
+from pathlib import Path
+
+import requests
+import edge_tts
+
+
+"""
+Central configuration for the Bizarre Archives auto-agent.
+
+All tunable knobs live here so nothing else needs editing.
+Environment variables (set these in your Hugging Face Space "Settings -> Variables and secrets"):
+  GEMINI_API_KEY  - your free Google AI Studio key (REQUIRED for script writing)
+  GEMINI_MODEL    - optional, default gemini-2.5-flash
+  CAPTION_FONT    - optional, default "Noto Sans"
+"""
+
+# ---------------------------------------------------------------- paths
+BASE_DIR = Path(__file__).resolve().parent
+ASSETS_DIR = BASE_DIR / "assets"
+BGM_DIR = ASSETS_DIR / "bgm"
+SFX_DIR = ASSETS_DIR / "sfx"
+FONTS_DIR = ASSETS_DIR / "fonts"
+OUTPUT_DIR = BASE_DIR / "outputs"
+WORK_DIR = BASE_DIR / "work"
+DATA_DIR = BASE_DIR / "data"
+HISTORY_FILE = DATA_DIR / "history.json"
+
+for _d in (BGM_DIR, SFX_DIR, FONTS_DIR, OUTPUT_DIR, WORK_DIR, DATA_DIR):
+    _d.mkdir(parents=True, exist_ok=True)
+
+# ---------------------------------------------------------------- video specs
+VIDEO_W = 1080
+VIDEO_H = 1920
+FPS = 30
+XFADE_DUR = 0.5          # seconds of cross-transition between images
+LOOP_BRIDGE = 0.6        # seconds of the opening image re-appended at the end (seamless loop)
+MIN_SECONDS = 30
+MAX_SECONDS = 50
+
+# ---------------------------------------------------------------- audio levels (linear gain)
+VOICE_VOLUME = 1.0
+BGM_VOLUME = 0.15        # music sits well under the voice
+SFX_VOLUME = 0.22
+AUDIO_SR = 48000
+
+# ---------------------------------------------------------------- captions
+CAPTION_FONT = os.environ.get("CAPTION_FONT", "Noto Sans").strip()
+CAPTION_CHUNK_WORDS = 3  # words per on-screen caption card
+HIGHLIGHT_COLOR = "&H0033CCFF&"   # warm gold in ASS BGR (&HAABBGGRR): #FFCC33
+BASE_COLOR = "&H00FFFFFF&"        # white
+
+# ---------------------------------------------------------------- script / LLM
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip()
+
+# ---------------------------------------------------------------- network
+# Only used when running behind a proxy (e.g. a sandbox). Empty on Hugging Face Spaces.
+PROXY = (os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy") or "").strip() or None
+PROXIES = {"http": PROXY, "https": PROXY} if PROXY else None
+
+
+"""Minimal Google Gemini REST client (free tier friendly). Returns parsed JSON."""
+
+
+
+class LLMError(RuntimeError):
+    pass
+
+
+def _extract_json(text: str) -> dict:
+    text = text.strip()
+    # strip markdown fences if present
+    if text.startswith("```"):
+        text = re.sub(r"^```[a-zA-Z]*\n?", "", text)
+        text = re.sub(r"\n?```$", "", text).strip()
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        pass
+    # fall back to first {...} block
+    start = text.find("{")
+    end = text.rfind("}")
+    if start != -1 and end != -1 and end > start:
+        return json.loads(text[start:end + 1])
+    raise LLMError("Could not parse JSON from model response")
+
+
+def gemini_generate_json(system: str, user: str, api_key: str, model: str,
+                         temperature: float = 1.15, timeout: int = 180) -> dict:
+    if not api_key:
+        raise LLMError("Missing GEMINI_API_KEY. Add it in Space settings as a secret.")
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    body = {
+        "system_instruction": {"parts": [{"text": system}]},
+        "contents": [{"role": "user", "parts": [{"text": user}]}],
+        "generationConfig": {
+            "temperature": temperature,
+            "topP": 0.95,
+            "responseMimeType": "application/json",
+        },
+    }
+    r = requests.post(url, params={"key": api_key}, json=body,
+                      timeout=timeout, proxies=PROXIES)
+    if r.status_code != 200:
+        raise LLMError(f"Gemini error {r.status_code}: {r.text[:400]}")
+    data = r.json()
+    try:
+        text = data["candidates"][0]["content"]["parts"][0]["text"]
+    except (KeyError, IndexError):
+        raise LLMError(f"Unexpected Gemini response: {json.dumps(data)[:400]}")
+    return _extract_json(text)
+
+
+"""
+Topic-rotation engine.
+
+Guarantees variety: every episode rotates sub-genre, era and NARRATOR PERSONA
+(voice + delivery) using a persistent history log so we never repeat the same
+flavour twice in a row, and feed the recent list to the LLM so topics stay fresh.
+"""
+
+
+# ---------------------------------------------------------------- sub-genres (rotated)
+GENRES = [
+    {"name": "Forgotten Military & War Experiments",
+     "examples": ["1856 US Army Camel Corps", "WWII bat bombs", "pigeon-guided missiles",
+                  "Project Iceworm", "acoustic listening mirrors", "war dogs of the Pacific"]},
+    {"name": "Unsolved Cold Cases & Historical Mysteries",
+     "examples": ["D.B. Cooper", "the Somerton Man", "the Tamam Shud cipher",
+                  "the Mary Celeste", "the Lead Masks case", "the Dyatlov Pass incident"]},
+    {"name": "Weird Science, Medicine & Engineering Blunders",
+     "examples": ["the Tacoma Narrows collapse", "radium girls", "lobotomy craze",
+                  "Piltdown Man hoax", "the Great Molasses Flood" ]},
+    {"name": "Strange Disasters & Freak Natural Events",
+     "examples": ["the 1816 Year Without a Summer", "the Tunguska event",
+                  "the London Beer Flood", "the Halifax Explosion"]},
+    {"name": "Eccentric Historical Figures & Bizarre Laws",
+     "examples": ["the man who lived on a pole for years", "Tarrare the eater",
+                  "a medieval trial of animals", "an outlaw queen", "a self-made emperor"]},
+    {"name": "Lost Ships, Buried Treasure & Sunken Secrets",
+     "examples": ["the Antikythera mechanism", "Spanish galleon gold",
+                  "the San José wreck", "a buried outlaw cache"]},
+    {"name": "Spies, Codes & Cold War Secrets",
+     "examples": ["a hollow nickel cipher", "a defector who vanished",
+                  "a Soviet listening bug in a US embassy", "one-time pad mysteries"]},
+]
+
+# ---------------------------------------------------------------- narrator personas (rotated)
+# Each persona pins a distinct Microsoft Edge neural voice + delivery, so tone changes every time.
+PERSONAS = [
+    {"name": "Tense True-Crime Investigator", "voice": "en-US-GuyNeural", "rate": "-3%", "pitch": "-3Hz"},
+    {"name": "Late-Night Mystery Narrator", "voice": "en-US-AndrewMultilingualNeural", "rate": "-6%", "pitch": "-4Hz"},
+    {"name": "Dry-Witted Frontier Chronicler", "voice": "en-US-ChristopherNeural", "rate": "-2%", "pitch": "-6Hz"},
+    {"name": "Brisk Archival Reporter", "voice": "en-US-EricNeural", "rate": "+4%", "pitch": "+0Hz"},
+    {"name": "British Documentary Historian", "voice": "en-GB-RyanNeural", "rate": "-2%", "pitch": "-2Hz"},
+    {"name": "Gravelly Old-Salt Sea Captain", "voice": "en-US-RogerNeural", "rate": "-4%", "pitch": "-8Hz"},
+    {"name": "Urgent Cold-War Broadcaster", "voice": "en-US-BrianNeural", "rate": "+3%", "pitch": "-1Hz"},
+    {"name": "Calm Forensic Analyst", "voice": "en-US-BrandonNeural", "rate": "+0%", "pitch": "-2Hz"},
+    {"name": "Raspy Noir Detective", "voice": "en-US-SteffanNeural", "rate": "-3%", "pitch": "-5Hz"},
+    {"name": "Australian Outback Storyteller", "voice": "en-AU-WilliamNeural", "rate": "-2%", "pitch": "-3Hz"},
+    {"name": "Sharp Investigative Female Lead", "voice": "en-US-AvaMultilingualNeural", "rate": "+2%", "pitch": "+0Hz"},
+    {"name": "Measured Female Doc Historian", "voice": "en-GB-SoniaNeural", "rate": "-2%", "pitch": "-2Hz"},
+]
+
+VOICES = sorted({p["voice"] for p in PERSONAS})
+
+
+def _load() -> dict:
+    if HISTORY_FILE.exists():
+        try:
+            return json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return {"episodes": []}
+
+
+def _save(data: dict) -> None:
+    HISTORY_FILE.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def recent(n: int = 15) -> dict:
+    return _load().get("episodes", [])[-n:]
+
+
+def recent_topics_text(n: int = 15) -> str:
+    eps = recent(n)
+    if not eps:
+        return "(none yet - this is the first episode)"
+    return "\n".join(f"- {e.get('genre','?')}: {e.get('topic','?')} [{e.get('persona','?')}]" for e in eps)
+
+
+def recent_genres() -> list:
+    return [e.get("genre") for e in recent(6) if e.get("genre")]
+
+
+def recent_personas() -> list:
+    return [e.get("persona") for e in recent(5) if e.get("persona")]
+
+
+def pick_rotation() -> dict:
+    """Pick the least-recently-used genre + persona for maximum variety."""
+    used_g = recent_genres()
+    used_p = recent_personas()
+    genre_pool = [g for g in GENRES if g["name"] not in used_g] or GENRES
+    persona_pool = [p for p in PERSONAS if p["name"] not in used_p] or PERSONAS
+    return {"genre": random.choice(genre_pool), "persona": random.choice(persona_pool)}
+
+
+def persona_by_name(name: str):
+    for p in PERSONAS:
+        if p["name"] == name:
+            return p
+    return None
+
+
+def record(topic: str, genre: str, persona: str) -> None:
+    data = _load()
+    data.setdefault("episodes", []).append({
+        "topic": topic, "genre": genre, "persona": persona,
+        "ts": int(time.time()),
+    })
+    _save(data)
+
+
+"""
+Image generation - pluggable, free, vertical.
+
+Backends (auto-picked, or force with env IMAGE_BACKEND):
+  "cloudflare"   - FREE, best quality. Cloudflare Workers AI hosts FLUX.1-schnell with a
+                   recurring free allowance (10,000 neurons/day ~ 170 images, resets daily).
+                   Used automatically when CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN are set.
+  "pollinations" - FREE, no key, no signup (zero-setup fallback). One model (Sana),
+                   rate-limited to ~1 image / 45s per IP. Always works with nothing configured.
+  "huggingface"  - needs PAID HF credits now (not free); kept only for completeness.
+
+Optional envs:
+  CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN - enable the free FLUX backend (recommended).
+  CLOUDFLARE_MODEL   - default "@cf/black-forest-labs/flux-1-schnell".
+                       Use "@cf/stabilityai/stable-diffusion-xl-base-1.0" for native 9:16.
+  CLOUDFLARE_STEPS   - default 4 (flux) / 20 (sdxl).
+  POLLINATIONS_TOKEN - optional token for higher keyless limits.
+"""
+
+
+
+POLL_TOKEN = os.environ.get("POLLINATIONS_TOKEN", "").strip()
+POLL_REFERRER = os.environ.get("POLLINATIONS_REFERRER", "bizarrearchives").strip()
+HF_TOKEN = os.environ.get("HF_TOKEN", "").strip()
+HF_IMAGE_MODEL = os.environ.get("HF_IMAGE_MODEL", "black-forest-labs/FLUX.1-schnell").strip()
+CF_ACCOUNT = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
+CF_TOKEN = os.environ.get("CLOUDFLARE_API_TOKEN", "").strip()
+CF_MODEL = os.environ.get("CLOUDFLARE_MODEL", "@cf/black-forest-labs/flux-1-schnell").strip()
+try:
+    CF_STEPS = int(os.environ.get("CLOUDFLARE_STEPS", "0") or 0)
+except ValueError:
+    CF_STEPS = 0
+
+_env_backend = os.environ.get("IMAGE_BACKEND", "").strip().lower()
+if _env_backend:
+    BACKEND = _env_backend
+elif CF_ACCOUNT and CF_TOKEN:
+    BACKEND = "cloudflare"
+else:
+    BACKEND = "pollinations"
+
+# Free classic API caps at 576x1024 (9:16). Ask for that to keep calls light.
+_POLL_W = min(VIDEO_W, 576)
+_POLL_H = min(VIDEO_H, 1024)
+_POLL = "https://image.pollinations.ai/prompt/{prompt}"
+
+# Global pacer: the keyless tier allows ~1 image / 45s per IP. We learn the real
+# window from the server's "Retry after Ns" and never fire before it's up.
+_RETRY_DEFAULT = 46
+_GAP_BETWEEN = 23          # try ~2 per window (works better with a referrer)
+_KEEPOUT_UNTIL = 0.0
+_PACE_LOCK = threading.Lock()
+
+
+def _ok(content: bytes) -> bool:
+    return len(content) > 8000
+
+
+def _pace_wait():
+    with _PACE_LOCK:
+        delay = _KEEPOUT_UNTIL - time.time()
+    if delay > 0:
+        time.sleep(delay)
+
+
+def _pace_hold(seconds: float):
+    global _KEEPOUT_UNTIL
+    with _PACE_LOCK:
+        _KEEPOUT_UNTIL = max(_KEEPOUT_UNTIL, time.time() + max(0.0, seconds))
+
+
+def _retry_after(text: str) -> int:
+    m = re.search(r"[Rr]etry after (\d+)", text or "")
+    return int(m.group(1)) + 3 if m else _RETRY_DEFAULT
+
+
+def _gen_pollinations(prompt, seed, model, timeout):
+    """Returns (jpeg_bytes, None) on success or (None, wait_seconds) when limited."""
+    url = _POLL.format(prompt=urllib.parse.quote(prompt, safe=""))
+    params = {"width": _POLL_W, "height": _POLL_H, "nologo": "true",
+              "model": model, "seed": seed, "safe": "false"}
+    if POLL_REFERRER:
+        params["referrer"] = POLL_REFERRER
+    if POLL_TOKEN:
+        params["token"] = POLL_TOKEN
+    r = requests.get(url, params=params, timeout=timeout, proxies=PROXIES)
+    if r.status_code == 200 and _ok(r.content):
+        return r.content, None
+    # 402 / 429 -> read the server's own retry hint (unauthenticated tier is per-IP)
+    body = ""
+    try:
+        body = json.dumps(r.json())
+    except Exception:
+        body = r.text or ""
+    return None, _retry_after(body)
+
+
+def _gen_huggingface(prompt, seed, timeout):
+    if not HF_TOKEN:
+        raise RuntimeError("HF_TOKEN not set (needed for IMAGE_BACKEND=huggingface).")
+    url = f"https://router.huggingface.co/hf-inference/models/{HF_IMAGE_MODEL}"
+    headers = {"Authorization": f"Bearer {HF_TOKEN}", "Accept": "image/jpeg"}
+    payload = {"inputs": prompt,
+               "parameters": {"width": VIDEO_W, "height": VIDEO_H, "seed": seed}}
+    r = requests.post(url, headers=headers, json=payload, timeout=timeout, proxies=PROXIES)
+    if r.status_code == 200 and len(r.content) > 8000:
+        return r.content
+    raise RuntimeError(f"HF image error {r.status_code}: {r.text[:200]}")
+
+
+def _gen_cloudflare(prompt, seed, timeout):
+    """Cloudflare Workers AI (free daily allowance). Returns JPEG/PNG bytes."""
+    if not (CF_ACCOUNT and CF_TOKEN):
+        raise RuntimeError("CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN not set.")
+    url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT}/ai/run/{CF_MODEL}"
+    headers = {"Authorization": f"Bearer {CF_TOKEN}"}
+    if "flux" in CF_MODEL:
+        payload = {"prompt": prompt, "seed": seed, "steps": CF_STEPS or 4}
+    else:  # SDXL family: native portrait + configurable steps
+        payload = {"prompt": prompt, "seed": seed,
+                   "width": 768, "height": 1344, "num_steps": CF_STEPS or 20}
+    r = requests.post(url, headers=headers, json=payload, timeout=timeout, proxies=PROXIES)
+    ctype = (r.headers.get("content-type") or "").lower()
+    if r.status_code == 200 and ctype.startswith("image"):
+        return r.content, None
+    if r.status_code == 200:
+        data = r.json()
+        img = (data.get("result") or {}).get("image")
+        if img:
+            return base64.b64decode(img), None
+    # surface quota / auth problems clearly
+    detail = r.text[:200]
+    if r.status_code in (401, 403):
+        raise RuntimeError(f"Cloudflare auth failed ({r.status_code}). Check your token. {detail}")
+    if r.status_code == 429:
+        return None, _RETRY_DEFAULT
+    raise RuntimeError(f"Cloudflare image error {r.status_code}: {detail}")
+
+
+def generate_image(prompt: str, out_path, seed=None, model="flux",
+                   timeout=180, retries=5) -> str:
+    """Generate one image through the active backend."""
+    out_path = Path(out_path)
+    seed = seed if seed is not None else random.randint(1, 2_000_000_000)
+    last_err = None
+    for attempt in range(retries):
+        try:
+            if BACKEND == "cloudflare":
+                content, wait = _gen_cloudflare(prompt, seed, timeout)
+            elif BACKEND == "huggingface":
+                content, wait = _gen_huggingface(prompt, seed, timeout), None
+            else:
+                _pace_wait()                       # never fire before the window opens
+                content, wait = _gen_pollinations(prompt, seed, model, timeout)
+            if content:
+                Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+                Path(out_path).write_bytes(content)
+                if BACKEND == "pollinations":
+                    _pace_hold(_GAP_BETWEEN)
+                return str(out_path)
+            last_err = "rate-limited"
+            if wait:
+                _pace_hold(wait)                   # honour server's own cooldown
+        except Exception as e:  # noqa: BLE001
+            last_err = str(e)
+            if "auth" in str(e).lower() or "not set" in str(e).lower():
+                raise                              # bad credentials: don't waste retries
+            time.sleep(5 + attempt * 5)
+    raise RuntimeError(f"Image failed for '{prompt[:60]}...': {last_err}")
+
+
+def generate_all(prompts, out_dir, model="flux", max_workers=1, log=print) -> list:
+    """Sequential by default to respect the free-tier per-IP window. Order preserved.
+    If one image can't be produced it is backfilled with a neighbour so the
+    episode still renders (never fail the whole video)."""
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    results = [None] * len(prompts)
+
+    for i, prompt in enumerate(prompts):
+        path = out_dir / f"image_{i + 1:02d}.jpg"
+        try:
+            generate_image(prompt, path, model=model)
+            results[i] = str(path)
+            log(f"    image {i + 1}/{len(prompts)} ready")
+        except Exception as e:  # noqa: BLE001
+            log(f"    image {i + 1}/{len(prompts)} FAILED ({e}) - will reuse a neighbour")
+
+    # graceful degradation: fill any gaps with the closest successful image
+    good = [p for p in results if p]
+    if not good:
+        raise RuntimeError("No images could be generated - image service is down.")
+    for i, r in enumerate(results):
+        if r is None:
+            donor = None
+            for off in range(1, len(results)):
+                for cand in (i - off, i + off):
+                    if 0 <= cand < len(results) and results[cand]:
+                        donor = results[cand]
+                        break
+                if donor:
+                    break
+            donor = donor or good[0]
+            alt = out_dir / f"image_{i + 1:02d}.jpg"
+            alt.write_bytes(Path(donor).read_bytes())
+            results[i] = str(alt)
+    return results
+
+
+"""Voiceover via Microsoft Edge TTS (free, no key). Returns mp3 + word-level timings."""
+
+
+
+
+async def _synth(text, voice, rate, pitch, volume, out_mp3):
+    communicate = edge_tts.Communicate(
+        text, voice, rate=rate, pitch=pitch, volume=volume,
+        boundary="WordBoundary", proxy=PROXY,
+    )
+    words = []
+    with open(out_mp3, "wb") as f:
+        async for chunk in communicate.stream():
+            if chunk["type"] == "audio":
+                f.write(chunk["data"])
+            elif chunk["type"] == "WordBoundary":
+                words.append({
+                    "start": round(chunk["offset"] / 1e7, 3),
+                    "dur": round(chunk["duration"] / 1e7, 3),
+                    "word": chunk["text"],
+                })
+    return words
+
+
+def synthesize(text: str, voice: str, out_mp3, rate="+0%", pitch="+0Hz", volume="+0%"):
+    """Blocking wrapper. Returns (mp3_path, words)."""
+    out_mp3 = str(out_mp3)
+    words = asyncio.run(_synth(text, voice, rate, pitch, volume, out_mp3))
+    if not Path(out_mp3).exists() or Path(out_mp3).stat().st_size < 1000:
+        raise RuntimeError("Edge TTS produced no audio (check connectivity / voice name).")
+    return out_mp3, words
+
+
+"""Build a styled ASS subtitle file from Edge-TTS word timings.
+
+- Chunks words into short on-screen cards (Short/Reels style), wrapping long lines.
+- Color-pops dates, numbers and key names listed in `highlights`.
+- 100% zero emojis.
+"""
+
+
+_ALNUM = re.compile(r"[^a-z0-9]+")
+MAX_CHARS = 24          # keep caption cards narrow so nothing clips off-screen
+FONT_SIZE = 80
+
+
+def _norm(s: str) -> str:
+    """lowercase + drop everything that isn't a letter/number (spaces included)."""
+    return _ALNUM.sub("", s.lower())
+
+
+def _fmt(t: float) -> str:
+    h = int(t // 3600)
+    m = int((t % 3600) // 60)
+    s = t % 60
+    return f"{h}:{m:02d}:{s:05.2f}"
+
+
+def _chunk_words(words):
+    chunks, cur = [], []
+    for i, w in enumerate(words):
+        cur.append(w)
+        joined = " ".join(x["word"] for x in cur)
+        end_here = (len(cur) >= CAPTION_CHUNK_WORDS or len(joined) >= MAX_CHARS
+                    or re.search(r"[.!?]$", w["word"].strip()) is not None)
+        if i + 1 < len(words):
+            gap = words[i + 1]["start"] - (w["start"] + w["dur"])
+            if gap > 0.5:
+                end_here = True
+        if end_here:
+            chunks.append(cur)
+            cur = []
+    if cur:
+        chunks.append(cur)
+    return chunks
+
+
+def _mark_highlights(chunk, highlight_keys):
+    """Robustly flag tokens that overlap any highlight phrase (handles multi-word tokens)."""
+    tokens = [w["word"] for w in chunk]
+    norms = [_norm(t) for t in tokens]
+    concat, spans = "", []
+    for n in norms:
+        spans.append((len(concat), len(concat) + len(n)))
+        concat += n
+    flags = [False] * len(tokens)
+    for key in highlight_keys:
+        if not key:
+            continue
+        start = 0
+        while True:
+            idx = concat.find(key, start)
+            if idx == -1:
+                break
+            end = idx + len(key)
+            for i, (s, e) in enumerate(spans):
+                if s < end and e > idx:
+                    flags[i] = True
+            start = idx + 1
+    # always pop numbers / dates (auto-highlight any token containing a digit)
+    for i, t in enumerate(tokens):
+        if re.search(r"\d", t):
+            flags[i] = True
+    return flags
+
+
+def build_ass(words, highlights, out_path, duration=None) -> str:
+    out_path = str(out_path)
+    highlight_keys = []
+    for h in highlights or []:
+        k = _norm(str(h))
+        if k:
+            highlight_keys.append(k)
+
+    header = f"""[Script Info]
+ScriptType: v4.00+
+PlayResX: {VIDEO_W}
+PlayResY: {VIDEO_H}
+WrapStyle: 0
+ScaledBorderAndShadow: yes
+YCbCr Matrix: TV.709
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Base,{CAPTION_FONT},{FONT_SIZE},{BASE_COLOR},&H000000FF,&H00101010,&H78000000,-1,0,0,0,100,100,0,0,1,6,3,2,110,110,640,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+
+    lines = []
+    for chunk in _chunk_words(words):
+        start = chunk[0]["start"]
+        end = chunk[-1]["start"] + chunk[-1]["dur"]
+        if end - start < 0.05:
+            end = start + 0.05
+        flags = _mark_highlights(chunk, highlight_keys)
+        pieces = []
+        for w, hl in zip(chunk, flags):
+            txt = w["word"].replace("\\", "").replace("{", "").replace("}", "")
+            if hl:
+                pieces.append(f"{{\\c{HIGHLIGHT_COLOR}}}{txt}{{\\c{BASE_COLOR}}}")
+            else:
+                pieces.append(txt)
+        text = " ".join(pieces)
+        lines.append(f"Dialogue: 0,{_fmt(start)},{_fmt(end)},Base,,0,0,0,,{text}")
+
+    Path(out_path).write_text(header + "\n".join(lines) + "\n", encoding="utf-8")
+    return out_path
+
+
+"""Procedural, licence-free SFX + ambient music bed generated with FFmpeg.
+
+Drop your own royalty-free files into assets/bgm/ or assets/sfx/ to override the defaults.
+The defaults are generated once and reused.
+"""
+
+
+
+def _run_quiet(cmd):
+    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def _make_sfx(path: Path, filter_expr: str, lavfi_inputs):
+    if path.exists() and path.stat().st_size > 1000:
+        return
+    cmd = ["ffmpeg", "-y"]
+    for src in lavfi_inputs:
+        cmd += ["-f", "lavfi", "-i", src]
+    cmd += ["-filter_complex", filter_expr, "-map", "[o]",
+            "-ar", str(AUDIO_SR), str(path)]
+    _run_quiet(cmd)
+
+
+def _make_bed(path: Path):
+    if path.exists() and path.stat().st_size > 10000:
+        return
+    dur = 45
+    cmd = ["ffmpeg", "-y",
+           "-f", "lavfi", "-i", f"sine=f=55:d={dur}",
+           "-f", "lavfi", "-i", f"sine=f=82.41:d={dur}",
+           "-f", "lavfi", "-i", f"sine=f=110:d={dur}",
+           "-f", "lavfi", "-i", f"anoisesrc=d={dur}:c=brown:a=0.045",
+           "-filter_complex",
+           f"[0][1][2][3]amix=inputs=4:normalize=0,volume=0.6,"
+           f"tremolo=f=0.12:d=0.45,afade=t=in:st=0:d=1.5,afade=t=out:st={dur-2}:d=2[o]",
+           "-map", "[o]", "-ar", str(AUDIO_SR), str(path)]
+    _run_quiet(cmd)
+
+
+def ensure_assets() -> None:
+    """Create the default SFX + music bed if the folders are empty."""
+    _make_sfx(SFX_DIR / "whoosh.wav",
+              "[0]highpass=f=250,lowpass=f=7000,afade=t=in:st=0:d=0.18,"
+              "afade=t=out:st=0.35:d=0.35,volume=1.3[o]",
+              ["anoisesrc=d=0.7:c=pink:a=0.7"])
+    _make_sfx(SFX_DIR / "thud.wav",
+              "[0][1]amix=inputs=2,volume=1.2,afade=t=out:st=0.05:d=0.65[o]",
+              ["sine=f=45:d=0.7", "sine=f=90:d=0.7"])
+    _make_sfx(SFX_DIR / "riser.wav",
+              "[0]highpass=f=300,lowpass=f=9000,afade=t=in:st=0:d=1.2,volume=1.1[o]",
+              ["anoisesrc=d=1.3:c=white:a=0.5"])
+    _make_sfx(SFX_DIR / "paper.wav",
+              "[0]highpass=f=1200,lowpass=f=6000,afade=t=in:st=0:d=0.05,"
+              "afade=t=out:st=0.3:d=0.2[o]",
+              ["anoisesrc=d=0.5:c=pink:a=0.5"])
+    _make_bed(BGM_DIR / "_default_bed.wav")
+
+
+def pick_bgm() -> str:
+    ensure_assets()
+    files = [p for p in BGM_DIR.glob("*.wav")] + [p for p in BGM_DIR.glob("*.mp3")]
+    files = [p for p in files if p.stat().st_size > 10000]
+    if not files:
+        return str(BGM_DIR / "_default_bed.wav")
+    return str(random.choice(files))
+
+
+def sfx_path(name: str) -> str:
+    p = SFX_DIR / f"{name}.wav"
+    return str(p) if p.exists() else ""
+
+
+"""
+Video assembler (FFmpeg only - no heavy deps).
+
+Produces a 1080x1920 MP4 from:
+  - ordered AI images  -> Ken-Burns motion clips (varied per shot)
+  - xfade transitions  -> varied per episode
+  - ASS captions       -> burned in (highlighted dates/numbers, zero emoji)
+  - voiceover + BGM + layered SFX -> mixed with the voice kept dominant
+  - loop bridge        -> first image re-appended at the end for a seamless replay
+"""
+
+
+TRANSITIONS = ["fade", "slideleft", "slideright", "smoothleft", "smoothright",
+               "circleopen", "circleclose", "wipeleft", "dissolve", "radial",
+               "vertopen", "hlslice", "pixelize", "smoothup", "smoothdown"]
+
+
+def _run(cmd, cwd=None):
+    proc = subprocess.run(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if proc.returncode != 0:
+        tail = proc.stdout.decode("utf-8", "ignore")[-1500:]
+        raise RuntimeError(f"ffmpeg failed:\n{' '.join(map(str, cmd))}\n---\n{tail}")
+
+
+def probe_duration(path) -> float:
+    out = subprocess.check_output([
+        "ffprobe", "-v", "error", "-show_entries", "format=duration",
+        "-of", "default=nk=1:nw=1", str(path)])
+    return float(out.decode().strip())
+
+
+# ---------------------------------------------------------------- motion clip
+def render_motion_clip(img, dur, idx, out):
+    frames = max(2, round(dur * FPS))
+    W2, H2 = VIDEO_W * 2, VIDEO_H * 2
+    cx = "iw/2-(iw/zoom/2)"
+    cy = "ih/2-(ih/zoom/2)"
+    effect = idx % 6
+    denom = max(frames - 1, 1)
+    if effect == 0:      # slow zoom in
+        z, x, y = f"1.0+0.30*(on/{frames})", cx, cy
+    elif effect == 1:    # slow zoom out
+        z, x, y = f"1.30-0.30*(on/{frames})", cx, cy
+    elif effect == 2:    # pan right
+        z, x, y = "1.18", f"(iw-iw/zoom)*(on/{denom})", cy
+    elif effect == 3:    # pan left
+        z, x, y = "1.18", f"(iw-iw/zoom)*(1-on/{denom})", cy
+    elif effect == 4:    # tilt up
+        z, x, y = "1.18", cx, f"(ih-ih/zoom)*(1-on/{denom})"
+    else:                # tilt down
+        z, x, y = "1.18", cx, f"(ih-ih/zoom)*(on/{denom})"
+
+    vf = (f"scale={W2}:{H2}:force_original_aspect_ratio=increase:flags=lanczos,"
+          f"crop={W2}:{H2},"
+          f"zoompan=z='{z}':x='{x}':y='{y}':d={frames}:s={VIDEO_W}x{VIDEO_H}:fps={FPS},"
+          f"setsar=1,unsharp=5:5:0.7:3:3:0.3,format=yuv420p")
+    _run(["ffmpeg", "-y", "-i", str(img), "-vf", vf, "-frames:v", str(frames),
+          "-r", str(FPS), "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+          "-pix_fmt", "yuv420p", str(out)])
+    return str(out)
+
+
+# ---------------------------------------------------------------- video chain
+def build_silent_video(clip_paths, clip_durs, out, rng):
+    n = len(clip_paths)
+    if n == 1:
+        _run(["ffmpeg", "-y", "-i", str(clip_paths[0]), "-an",
+              "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+              "-pix_fmt", "yuv420p", str(out)])
+        return str(out)
+
+    trans = [rng.choice(TRANSITIONS) for _ in range(n - 1)]
+    cmd = ["ffmpeg", "-y"]
+    for p in clip_paths:
+        cmd += ["-i", str(p)]
+
+    parts = []
+    L = clip_durs[0]
+    prev = "[0:v]"
+    for i in range(1, n):
+        offset = max(L - XFADE_DUR, 0.0)
+        label = f"[x{i}]"
+        parts.append(
+            f"{prev}[{i}:v]xfade=transition={trans[i - 1]}:duration={XFADE_DUR}:"
+            f"offset={offset:.3f}{label}")
+        L = L + clip_durs[i] - XFADE_DUR
+        prev = label
+    cmd += ["-filter_complex", ";".join(parts), "-map", prev,
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+            "-pix_fmt", "yuv420p", "-an", str(out)]
+    _run(cmd)
+    return str(out)
+
+
+# ---------------------------------------------------------------- audio + subs mux
+def mux_final(silent_video, captions_ass, voice_mp3, bgm_path, sfx_events,
+              total, out, work_dir, fonts_dir):
+    work_dir = Path(work_dir)
+    cmd = ["ffmpeg", "-y", "-i", Path(silent_video).name, "-i", Path(voice_mp3).name]
+
+    if bgm_path:
+        bgm_name = "bgm_in" + Path(bgm_path).suffix
+        shutil.copy(str(bgm_path), str(work_dir / bgm_name))
+        cmd += ["-stream_loop", "-1", "-i", bgm_name]
+
+    sfx_names = []
+    for k, (sfx_file, _at) in enumerate(sfx_events):
+        name = f"sfx_{k}" + Path(sfx_file).suffix
+        shutil.copy(str(sfx_file), str(work_dir / name))
+        cmd += ["-i", name]
+        sfx_names.append(name)
+
+    aparts = [
+        f"[1:a]aresample={AUDIO_SR},volume={VOICE_VOLUME},"
+        f"aformat=sample_fmts=fltp:channel_layouts=stereo[voice]",
+    ]
+    mix_labels = "[voice]"
+    if bgm_path:
+        aparts.append(
+            f"[2:a]aresample={AUDIO_SR},atrim=0:{total:.3f},volume={BGM_VOLUME},"
+            f"aformat=sample_fmts=fltp:channel_layouts=stereo,afade=t=in:st=0:d=0.5[bgm]")
+        mix_labels += "[bgm]"
+    base_idx = 3 if bgm_path else 2
+    for k, (_sfx_file, at) in enumerate(sfx_events):
+        idx = base_idx + k
+        ms = int(max(at, 0) * 1000)
+        aparts.append(
+            f"[{idx}:a]aresample={AUDIO_SR},adelay={ms}|{ms}:all=1,volume={SFX_VOLUME},"
+            f"aformat=sample_fmts=fltp:channel_layouts=stereo[s{k}]")
+        mix_labels += f"[s{k}]"
+    n_mix = 1 + (1 if bgm_path else 0) + len(sfx_events)
+    aparts.append(f"{mix_labels}amix=inputs={n_mix}:duration=longest:normalize=0[aout]")
+
+    vparts = [f"[0:v]subtitles=filename='{Path(captions_ass).name}':"
+              f"fontsdir='{fonts_dir}'[v]"]
+
+    out = Path(out)
+    tmp_name = out.name
+    cmd += ["-filter_complex", ";".join(vparts + aparts),
+            "-map", "[v]", "-map", "[aout]",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
+            "-t", f"{total:.3f}", tmp_name]
+    _run(cmd, cwd=work_dir)
+    shutil.move(str(work_dir / tmp_name), str(out))
+    return str(out)
+
+
+# ---------------------------------------------------------------- orchestrator
+def render(images, voice_mp3, words, highlights, hook_line, out_path, work_dir, log=print):
+
+    work_dir = Path(work_dir)
+    if work_dir.exists():
+        shutil.rmtree(work_dir)
+    work_dir.mkdir(parents=True, exist_ok=True)
+    rng = random.Random()
+
+    # bring the voiceover into the work dir so filter paths stay simple
+    voice_local = work_dir / ("voice" + Path(voice_mp3).suffix)
+    shutil.copy(str(voice_mp3), str(voice_local))
+
+    voice_dur = probe_duration(voice_local)
+    total = voice_dur + LOOP_BRIDGE
+    log(f"  voice {voice_dur:.1f}s -> video {total:.1f}s")
+
+    n = len(images)
+    td = XFADE_DUR
+    dl = max(LOOP_BRIDGE, td + 0.1)
+    dc = (total + n * td - dl) / n
+    if dc < td + 0.15:
+        dc = td + 0.15
+
+    log(f"  rendering {n} motion clips (~{dc:.1f}s each)...")
+    clips, durs = [], []
+    for i, img in enumerate(images):
+        p = work_dir / f"clip_{i:02d}.mp4"
+        render_motion_clip(img, dc, i, p)
+        clips.append(p)
+        durs.append(dc)
+    loop_clip = work_dir / "clip_loop.mp4"
+    render_motion_clip(images[0], dl, 0, loop_clip)
+    clips.append(loop_clip)
+    durs.append(dl)
+
+    log("  cross-fading shots + building loop bridge...")
+    silent = work_dir / "silent.mp4"
+    build_silent_video(clips, durs, silent, rng)
+
+    # ---- captions
+    captions = work_dir / "captions.ass"
+    build_ass(words, highlights, captions)
+
+    # ---- SFX beats
+    hook_words = max(1, len(hook_line.split()))
+    hook_end = 2.6
+    if words and hook_words <= len(words):
+        w = words[hook_words - 1]
+        hook_end = w["start"] + w["dur"]
+    reveal = total * 0.62
+    beats = [("whoosh", 0.08), ("thud", max(0.3, hook_end)), ("paper", total * 0.40),
+             ("riser", max(0.4, reveal - 0.8)), ("thud", reveal),
+             ("whoosh", max(0.4, total - 0.6))]
+    events = []
+    for name, at in beats:
+        p = sfx_path(name)
+        if p:
+            events.append((p, at))
+
+    bgm = pick_bgm()
+
+    log("  mixing audio + burning captions...")
+    fonts_dir = FONTS_DIR
+    out = Path(out_path)
+    mux_final(silent, captions, voice_local, bgm, events, total, out, work_dir, fonts_dir)
+    log(f"  done -> {out}")
+    return str(out)
+
+
+"""
+Script writer: turns a rotated genre + persona into a complete episode package
+using the free Google Gemini API. One call returns ALL 8 deliverables + image prompts.
+
+Output dict keys:
+  topic, genre, persona, voice, voice_direction,
+  title, description, facebook_description, tags,
+  hook_line, body, loop_tail, voiceover_text,
+  image_prompts (list[str]), subtitle_highlights (list[str]),
+  motion_notes (list[{segment, motion, sfx}]), ai_disclosure
+"""
+
+
+SYSTEM = """You are the head writer for "Bizarre Archives", a short-form vertical
+(9:16) historical micro-documentary channel for a US/Western audience, written in
+natural idiomatic American English. You write untold, bizarre, TRUE history in the
+style of a gripping mini-documentary that hooks in 3 seconds, escalates fast, and
+LOOPS seamlessly so viewers rewatch.
+
+HARD RULES
+- One specific TRUE historical subject per episode. No fiction, no mixing two stories.
+- SPOILER-FREE HOOK: the first line (0:00-0:03) teases a mystery/paradox/clue. It must
+  NEVER reveal the payoff/twist.
+- Tight, fact-dense body: short punchy sentences, exact dates and numbers, rising stakes.
+- LOOP TAIL: the final spoken line must be a grammatical bridge that flows straight back
+  into the opening line when the Short replays (e.g. ends on "...it all began when...").
+- Total spoken narration must land within 30-50 seconds when read aloud (~90-150 words).
+- Written to be SPOKEN by a TTS narrator: no stage directions, no bracketed tags, no emojis
+  inside the narration text, no "(pause)".
+- NO emojis anywhere in narration or subtitle text.
+- Vary sentence openings and rhythm so no two scripts feel templated.
+
+IMAGE PROMPTS (for an AI text-to-image model, vertical framing):
+- Exactly 10-12 prompts, in story order, each 1-2 vivid sentences.
+- Frame 1 (the 0:00-0:03 hook shot) must visually show a mysterious clue/tension and must
+  NEVER reveal the climax, the twist, or the answer.
+- Front-load: subject + camera framing (close-up / wide / macro / dutch angle) + historical era.
+- Single clear light source, realistic lens (35mm / 50mm / 85mm), rich contrast, subtle film grain.
+- Any on-screen text must be in short quotes (1-4 words max). Do not mention aspect ratio.
+
+SUBTITLE HIGHLIGHTS: list the exact power-words/dates/numbers/entities to color-pop on screen
+(short exact strings copied verbatim from the narration, e.g. "February 1980", "$5,800", "D.B. Cooper").
+
+Return ONLY valid JSON matching the requested schema. No commentary.
+"""
+
+USER_TMPL = """Write today's episode.
+
+SUB-GENRE TO USE: {genre}
+TARGET ERA / FLAVOUR HINTS: {hints}
+NARRATOR PERSONA: {persona}
+
+RECENT EPISODES TO AVOID REPEATING (do not reuse these topics, and pick a clearly different subject):
+{recent}
+
+NARRATION LENGTH: aim for roughly 95-140 words total so the voiceover lands at {min_s}-{max_s} seconds.
+
+Return a JSON object with EXACTLY these keys:
+{{
+  "topic": "the specific true subject, e.g. '1856 US Army Camel Corps'",
+  "title": "YouTube Shorts title, under 100 chars, hook in first 40-50 chars, then 1-2 fitting emojis and hashtags",
+  "description": "2-3 punchy sentences of historical context (no spoilers) + a Subscribe CTA line + hashtags",
+  "facebook_description": "4 short lines separated by \\n: (1) scroll-stopping hook w/ emojis (2) engagement question (3) follow CTA (4) focused hashtags",
+  "tags": "full comma-separated tag block (#shorts, #history, #bizarrehistory, ... 15 tags)",
+  "voice_direction": "one sentence describing tone/speed/delivery for THIS episode's narrator",
+  "hook_line": "spoiler-free 0:00-0:03 hook sentence",
+  "body": "the tight fact-dense middle narration (dates, numbers, rising stakes)",
+  "loop_tail": "final bridge sentence that flows back into the opening line on replay",
+  "image_prompts": ["prompt 1 (hook shot, spoiler-free)", "prompt 2", "... up to 12 total"],
+  "subtitle_highlights": ["exact date/number/name strings to color-pop"],
+  "motion_notes": [{{"segment": "0:00-0:03", "motion": "image motion idea", "sfx": "sound effect idea"}}],
+  "ai_disclosure": "YES or NO + one-line reason for the YouTube 'altered/synthetic content' box"
+}}
+"""
+
+
+def _strip_emojis(text: str) -> str:
+    if not text:
+        return text
+    emoji = re.compile(
+        "[" "\U0001F300-\U0001FAFF" "\U00002700-\U000027BF" "\U0001F1E6-\U0001F1FF"
+        "\U00002600-\U000026FF" "\U00002B00-\U00002BFF" "\uFE0F" "\u200d" "]+",
+        flags=re.UNICODE)
+    return emoji.sub("", text).strip()
+
+
+def _clean_narration(text: str) -> str:
+    text = re.sub(r"\([^)]*\)", "", text or "")      # drop any parenthetical stage tags
+    text = re.sub(r"\[[^\]]*\]", "", text)
+    return _strip_emojis(text).strip()
+
+
+def write_script(genre_choice=None, persona_choice=None, custom_topic=None,
+                 api_key=None, model=None) -> dict:
+    api_key = api_key or GEMINI_API_KEY
+    model = model or GEMINI_MODEL
+    if not api_key:
+        raise LLMError("No GEMINI_API_KEY set. Add it in Space settings as a secret, then retry.")
+
+    rot = pick_rotation()
+    genre = genre_choice if genre_choice and genre_choice != "Auto (rotate)" else rot["genre"]["name"]
+    genre_obj = next((g for g in GENRES if g["name"] == genre), rot["genre"])
+    persona = persona_choice if persona_choice and persona_choice != "Auto (rotate)" else rot["persona"]["name"]
+    persona_obj = persona_by_name(persona) or rot["persona"]
+
+    user = USER_TMPL.format(
+        genre=genre,
+        hints=", ".join(genre_obj["examples"]),
+        persona=persona,
+        recent=recent_topics_text(),
+        min_s=MIN_SECONDS, max_s=MAX_SECONDS,
+    )
+    if custom_topic:
+        user += f"\n\nIMPORTANT: The user REQUIRES this exact subject: {custom_topic}\n"
+
+    data = gemini_generate_json(SYSTEM, user, api_key, model, temperature=1.15)
+
+    hook = _clean_narration(data.get("hook_line", ""))
+    body = _clean_narration(data.get("body", ""))
+    tail = _clean_narration(data.get("loop_tail", ""))
+    voiceover = " ".join(x for x in (hook, body, tail) if x).strip()
+
+    prompts = [p for p in (data.get("image_prompts") or []) if p]
+    highlights = [h for h in (data.get("subtitle_highlights") or []) if h]
+
+    return {
+        "topic": data.get("topic", custom_topic or genre),
+        "genre": genre,
+        "persona": persona_obj["name"],
+        "voice": persona_obj["voice"],
+        "rate": persona_obj["rate"],
+        "pitch": persona_obj["pitch"],
+        "voice_direction": data.get("voice_direction", ""),
+        "title": data.get("title", ""),
+        "description": data.get("description", ""),
+        "facebook_description": data.get("facebook_description", ""),
+        "tags": data.get("tags", ""),
+        "hook_line": hook,
+        "body": body,
+        "loop_tail": tail,
+        "voiceover_text": voiceover,
+        "image_prompts": prompts,
+        "subtitle_highlights": highlights,
+        "motion_notes": data.get("motion_notes", []),
+        "ai_disclosure": data.get("ai_disclosure", ""),
+    }
+
+
+"""End-to-end episode pipeline: script -> images -> voice -> captions -> video."""
+
+
+
+def make_metadata_block(script: dict) -> str:
+    return f"""### YouTube Shorts Title
+```
+{script.get('title','')}
+```
+
+### YouTube Description
+```
+{script.get('description','')}
+```
+
+### Facebook Reels Description
+```
+{script.get('facebook_description','')}
+```
+
+### Video Tags
+```
+{script.get('tags','')}
+```
+
+### AI Disclosure (YouTube Studio)
+```
+{script.get('ai_disclosure','')}
+```
+"""
+
+
+def run_episode(script: dict, progress=None, log=print):
+    """Render the full episode. Returns (video_path, metadata_text)."""
+    def tick(frac, desc):
+        if progress:
+            try:
+                progress(frac, desc=desc)
+            except Exception:
+                pass
+        log(f"[{int(frac * 100):02d}%] {desc}")
+
+    ensure_assets()
+
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    out_dir = OUTPUT_DIR / f"episode_{stamp}"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    work_dir = WORK_DIR / f"episode_{stamp}"
+
+    prompts = script.get("image_prompts", [])
+    if not prompts:
+        raise ValueError("No image prompts found in the script.")
+
+    tick(0.05, f"Generating {len(prompts)} AI images ({BACKEND})...")
+    img_paths = generate_all(prompts, out_dir / "images", log=log)
+
+    tick(0.45, "Generating voiceover (Edge-TTS)...")
+    voice_mp3 = out_dir / "voice.mp3"
+    _mp3, words = synthesize(
+        script["voiceover_text"], script["voice"], voice_mp3,
+        rate=script.get("rate", "+0%"), pitch=script.get("pitch", "+0Hz"),
+    )
+
+    tick(0.55, "Assembling video (motion, transitions, captions, audio)...")
+    final_mp4 = out_dir / "final.mp4"
+
+    def vlog(msg):
+        log(msg)
+
+    render(
+        images=img_paths,
+        voice_mp3=str(voice_mp3),
+        words=words,
+        highlights=script.get("subtitle_highlights", []),
+        hook_line=script.get("hook_line", ""),
+        out_path=str(final_mp4),
+        work_dir=str(work_dir),
+        log=vlog,
+    )
+
+    tick(1.0, "Done.")
+    return str(final_mp4), make_metadata_block(script)

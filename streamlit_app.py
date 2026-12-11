@@ -1,0 +1,191 @@
+"""
+Bizarre Archives — one-click Shorts factory (Streamlit edition).
+
+Stage 1: write today's script (rotating genre + narrator voice) -> you review/edit.
+Stage 2: one tap renders the final 1080x1920 video + all posting copy.
+"""
+import os
+
+import streamlit as st
+
+st.set_page_config(page_title="Bizarre Archives Agent", page_icon="🗂️", layout="centered")
+
+# ---- 1. pull Streamlit "Secrets" into the environment BEFORE importing the core ---- #
+_SECRET_KEYS = [
+    "GEMINI_API_KEY", "GEMINI_MODEL", "CAPTION_FONT",
+    "IMAGE_BACKEND", "POLLINATIONS_TOKEN", "HF_TOKEN", "HF_IMAGE_MODEL",
+    "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN",
+]
+
+
+def _load_secrets():
+    for k in _SECRET_KEYS:
+        try:
+            v = st.secrets.get(k)
+        except Exception:
+            v = None
+        if v and not os.environ.get(k):
+            os.environ[k] = str(v)
+
+
+_load_secrets()
+
+# engine reads env vars at import time, so import only after secrets are applied
+from engine import (  # noqa: E402
+    GEMINI_API_KEY, GENRES, PERSONAS, VOICES, recent, record, write_script, run_episode,
+)
+
+GENRE_OPTS = ["Auto (rotate)"] + [g["name"] for g in GENRES]
+PERSONA_OPTS = ["Auto (rotate)"] + [p["name"] for p in PERSONAS]
+VOICE_OPTS = VOICES
+
+st.title("🗂️ Bizarre Archives — One-Click Shorts Factory")
+st.caption(
+    "Write the script, review it, then render the final 1080×1920 video with captions, "
+    "music and SFX plus all your posting copy — free & automatic."
+)
+
+if "script" not in st.session_state:
+    st.session_state.script = None
+
+# ------------------------------------------------------------------ setup sidebar
+with st.sidebar:
+    st.header("Episode setup")
+    genre = st.selectbox("Sub-genre", GENRE_OPTS, index=0)
+    persona = st.selectbox("Narrator persona", PERSONA_OPTS, index=0)
+    custom_topic = st.text_input(
+        "Force an exact topic (optional)",
+        placeholder="e.g. the 1816 Year Without a Summer",
+    )
+    key_in = st.text_input(
+        "Gemini API key (only needed if you did NOT set it in Secrets)",
+        type="password",
+    )
+    write_btn = st.button("① Write today's script", type="primary")
+    st.divider()
+    with st.expander("📚 Recent episodes (no-repeat memory)"):
+        eps = recent(12)
+        if eps:
+            for e in eps:
+                st.write(f"**{e.get('genre', '?')}** — {e.get('topic', '?')} _({e.get('persona', '?')})_")
+        else:
+            st.write("_No episodes yet._")
+
+api_key = (key_in or "").strip() or GEMINI_API_KEY
+
+# ------------------------------------------------------------------ stage 1
+if write_btn:
+    if not api_key:
+        st.error(
+            "No Gemini API key found. Paste one in the sidebar, or add `GEMINI_API_KEY` "
+            "in this app's Settings → Secrets."
+        )
+    else:
+        with st.spinner("Writing the script…"):
+            try:
+                s = write_script(
+                    genre_choice=genre,
+                    persona_choice=persona,
+                    custom_topic=custom_topic or None,
+                    api_key=api_key,
+                )
+            except Exception as exc:  # noqa: BLE001
+                st.error(f"Script writing failed: {exc}")
+                st.stop()
+
+        st.session_state.script = s
+        st.session_state.topic = s.get("topic", "")
+        st.session_state.voice_direction = s.get("voice_direction", "")
+        st.session_state.voice = s.get("voice", VOICE_OPTS[0])
+        st.session_state.title = s.get("title", "")
+        st.session_state.description = s.get("description", "")
+        st.session_state.facebook_description = s.get("facebook_description", "")
+        st.session_state.tags = s.get("tags", "")
+        st.session_state.voiceover_text = s.get("voiceover_text", "")
+        st.session_state.image_prompts_text = "\n".join(s.get("image_prompts", []))
+        st.session_state.highlights_text = ", ".join(s.get("subtitle_highlights", []))
+        st.session_state.ai_disclosure = s.get("ai_disclosure", "")
+        st.success("Script ready — review below, then hit render.")
+
+# ------------------------------------------------------------------ stage 2
+if st.session_state.script:
+    st.subheader("📝 Review & edit the script")
+
+    st.text_input("Topic", key="topic")
+    st.text_input("Voice direction (reference only)", key="voice_direction")
+
+    if st.session_state.get("voice") not in VOICE_OPTS:
+        st.session_state.voice = VOICE_OPTS[0]
+    st.selectbox("Narrator voice (Edge-TTS)", VOICE_OPTS, key="voice")
+
+    st.text_input("[Step 1] YouTube Shorts title", key="title")
+    st.text_area("[Step 2] YouTube description", key="description", height=110)
+    st.text_area("[Step 3] Facebook Reels description", key="facebook_description", height=130)
+    st.text_input("[Step 4] Video tags", key="tags")
+    st.text_area("[Step 5] Voiceover script (what the narrator reads)", key="voiceover_text", height=170)
+    st.text_area("[Step 6] Image prompts (one per line)", key="image_prompts_text", height=230)
+    st.text_input("[Step 7] Highlighted words / dates / numbers (comma-separated)", key="highlights_text")
+    st.text_input("[Step 8] AI disclosure note", key="ai_disclosure")
+
+    st.divider()
+    render_btn = st.button("② Render video (one tap)", type="primary")
+
+    if render_btn:
+        script = {
+            "topic": st.session_state.topic,
+            "voice_direction": st.session_state.voice_direction,
+            "voice": st.session_state.voice,
+            "title": st.session_state.title,
+            "description": st.session_state.description,
+            "facebook_description": st.session_state.facebook_description,
+            "tags": st.session_state.tags,
+            "voiceover_text": st.session_state.voiceover_text,
+            "image_prompts": [p.strip() for p in st.session_state.image_prompts_text.splitlines() if p.strip()],
+            "subtitle_highlights": [h.strip() for h in st.session_state.highlights_text.split(",") if h.strip()],
+            "ai_disclosure": st.session_state.ai_disclosure,
+        }
+        for k in ("rate", "pitch", "genre", "persona"):     # keep the chosen narrator's tone
+            if isinstance(st.session_state.script, dict) and k in st.session_state.script:
+                script[k] = st.session_state.script[k]
+
+        if not script["voiceover_text"] or not script["image_prompts"]:
+            st.error("Need both a voiceover script and at least one image prompt.")
+        else:
+            bar = st.progress(0.0, text="Starting…")
+            logs = []
+
+            def prog(frac, desc=""):
+                bar.progress(min(max(float(frac), 0.0), 1.0), text=desc)
+
+            def log(msg):
+                logs.append(str(msg))
+
+            try:
+                with st.spinner("Rendering… this can take a few minutes (images + voice + video)."):
+                    video_path, meta = run_episode(script, progress=prog, log=log)
+            except Exception as exc:  # noqa: BLE001
+                st.error(f"Render failed: {exc}")
+                with st.expander("Render log"):
+                    st.code("\n".join(logs[-80:]))
+                st.stop()
+
+            try:
+                record(script.get("topic", ""), script.get("genre", ""), script.get("persona", ""))
+            except Exception:
+                pass
+
+            bar.progress(1.0, text="Done.")
+            st.success("Video ready!")
+            st.video(video_path)
+            with open(video_path, "rb") as fh:
+                st.download_button(
+                    "⬇️ Download video (MP4)",
+                    fh.read(),
+                    file_name=os.path.basename(video_path),
+                    mime="video/mp4",
+                )
+
+            st.subheader("📋 Posting copy")
+            st.markdown(meta)
+            with st.expander("Render log"):
+                st.code("\n".join(logs[-80:]))
