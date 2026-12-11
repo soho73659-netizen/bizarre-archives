@@ -258,14 +258,14 @@ PERSONAS = [
     {"name": "Late-Night Mystery Narrator", "voice": "en-US-AndrewMultilingualNeural", "rate": "-6%", "pitch": "-4Hz"},
     {"name": "Dry-Witted Frontier Chronicler", "voice": "en-US-ChristopherNeural", "rate": "-2%", "pitch": "-6Hz"},
     {"name": "Brisk Archival Reporter", "voice": "en-US-EricNeural", "rate": "+4%", "pitch": "+0Hz"},
-    {"name": "British Documentary Historian", "voice": "en-GB-RyanNeural", "rate": "-2%", "pitch": "-2Hz"},
+    {"name": "Veteran Newsreel Anchor", "voice": "en-US-AndrewNeural", "rate": "-2%", "pitch": "-2Hz"},
     {"name": "Gravelly Old-Salt Sea Captain", "voice": "en-US-RogerNeural", "rate": "-4%", "pitch": "-8Hz"},
     {"name": "Urgent Cold-War Broadcaster", "voice": "en-US-BrianNeural", "rate": "+3%", "pitch": "-1Hz"},
-    {"name": "Calm Forensic Analyst", "voice": "en-US-BrandonNeural", "rate": "+0%", "pitch": "-2Hz"},
+    {"name": "Calm Forensic Analyst", "voice": "en-US-JennyNeural", "rate": "+0%", "pitch": "-2Hz"},
     {"name": "Raspy Noir Detective", "voice": "en-US-SteffanNeural", "rate": "-3%", "pitch": "-5Hz"},
-    {"name": "Australian Outback Storyteller", "voice": "en-AU-WilliamNeural", "rate": "-2%", "pitch": "-3Hz"},
+    {"name": "Warm Down-Home Storyteller", "voice": "en-US-BrianMultilingualNeural", "rate": "-2%", "pitch": "-3Hz"},
     {"name": "Sharp Investigative Female Lead", "voice": "en-US-AvaMultilingualNeural", "rate": "+2%", "pitch": "+0Hz"},
-    {"name": "Measured Female Doc Historian", "voice": "en-GB-SoniaNeural", "rate": "-2%", "pitch": "-2Hz"},
+    {"name": "Measured Female Doc Historian", "voice": "en-US-AriaNeural", "rate": "-2%", "pitch": "-2Hz"},
 ]
 
 VOICES = sorted({p["voice"] for p in PERSONAS})
@@ -1013,6 +1013,10 @@ HARD RULES
 - NEVER name a service branch, unit or location you are not certain of; if unsure, leave it out.
 - SPOILER-FREE HOOK: the first line (0:00-0:03) teases a mystery/paradox/clue. It must
   NEVER reveal the payoff/twist.
+- ACCURATE, NON-CLICKBAIT TITLE: the title must be truthful. NEVER use a superlative
+  ("deadliest", "worst", "most dangerous", "greatest") unless it is literally and
+  verifiably true. Prefer vivid-but-accurate phrasing ("the strangest", "the most
+  chaotic") only when the facts support it; otherwise describe the subject plainly.
 - Tight, fact-dense body: short punchy sentences, exact dates and numbers, rising stakes.
 - PAYOFF BEFORE THE LOOP (critical): the body MUST state the answer/twist explicitly (who,
   what, why) and fully resolve the hook's question BEFORE any looping language. NEVER end on an
