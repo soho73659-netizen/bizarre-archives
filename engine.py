@@ -56,7 +56,7 @@ FPS = 30
 XFADE_DUR = 0.5          # seconds of cross-transition between images
 LOOP_BRIDGE = 0.6        # seconds of the opening image re-appended at the end (seamless loop)
 MIN_SECONDS = 30
-MAX_SECONDS = 50
+MAX_SECONDS = 45
 
 # ---------------------------------------------------------------- audio levels (linear gain)
 VOICE_VOLUME = 1.0
@@ -1037,7 +1037,9 @@ HARD RULES
   and the video loop handles the repeat.
 - The narration (hook_line + body + loop_tail) is read ONCE, top to bottom - never append the
   hook again anywhere in it.
-- Total spoken narration must land within 30-50 seconds when read aloud (~90-150 words).
+- Total spoken narration must land within 30-45 seconds when read aloud (roughly 90-120 words).
+  This word count is only an ESTIMATE - the hard requirement is that the FINAL VIDEO stays under
+  45 seconds.
 - Written to be SPOKEN by a TTS narrator: no stage directions, no bracketed tags, no "(pause)".
 - Narrator numbers: in the NARRATION (hook, body, tail) write all dates, years and numbers as
   WORDS, not digits (e.g. "October seventeenth, eighteen fourteen", "three thousand five hundred
@@ -1095,7 +1097,8 @@ NARRATOR PERSONA: {persona}
 RECENT EPISODES TO AVOID REPEATING (do not reuse these topics, and pick a clearly different subject):
 {recent}
 
-NARRATION LENGTH: aim for roughly 100-125 words total so the voiceover lands at {min_s}-{max_s} seconds.
+NARRATION LENGTH: aim for roughly 90-120 words total (the voiceover should land inside {max_s}
+seconds). The word count is only an estimate - the FINAL VIDEO must stay within 30-45 seconds.
 
 Return a JSON object with EXACTLY these keys:
 {{
