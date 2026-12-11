@@ -153,9 +153,12 @@ def gemini_generate_json(system: str, user: str, api_key: str, model: str,
                 raise LLMError(f"Unexpected Gemini response: {r.text[:400]}")
             _working_model = m          # remember what worked for the next call
             return _extract_json(text)
-        # model retired / not enabled for this account / rate-limited -> try the next name
-        if r.status_code in (400, 404, 429):
+        # model retired / not enabled for this account / rate-limited / transient overload
+        # -> briefly back off and try the next known model name
+        if r.status_code in (400, 404, 429) or r.status_code >= 500:
             last_err = LLMError(f"Gemini error {r.status_code} (model {m}): {r.text[:300]}")
+            if r.status_code == 429 or r.status_code >= 500:
+                time.sleep(0.8)
             continue
         raise LLMError(f"Gemini error {r.status_code}: {r.text[:400]}")
     raise last_err or LLMError("Gemini request failed for all known models")
@@ -947,9 +950,14 @@ HARD RULES
   a specific date, location, branch of service, quantity, or name - if unsure, use a general
   phrasing or leave it out. Keep the chronology correct. Prefer understatement to exaggeration.
 - FIDELITY: stick to well-documented facts and figures. Never invent intermediary steps,
-  unnamed characters, quotes or details, and NEVER exaggerate the scale of events, numbers,
-  casualties or destruction - use the verified figures (say "over three hundred thousand
-  gallons", not "millions"; "a row of tenements", not "an entire neighborhood").
+  unnamed characters, quotes, mechanics or details, and NEVER exaggerate the scale of events,
+  numbers or destruction - use the verified figures (say "over three hundred thousand gallons",
+  not "millions"; "a row of tenements", not "an entire neighborhood").
+- DESCRIBE DAMAGE IN PROPORTION: name exactly what was lost (e.g. "a hangar, a few buildings and
+  a parked car"), and NEVER say something was "burned to the ground", "destroyed the base/city"
+  or that a whole installation was lost unless every structure truly was. State quantities at
+  their documented size; do not inflate counts (say "hundreds of thousands of bats", not "millions").
+- NEVER name a service branch, unit or location you are not certain of; if unsure, leave it out.
 - SPOILER-FREE HOOK: the first line (0:00-0:03) teases a mystery/paradox/clue. It must
   NEVER reveal the payoff/twist.
 - Tight, fact-dense body: short punchy sentences, exact dates and numbers, rising stakes.
@@ -1000,7 +1008,7 @@ NARRATOR PERSONA: {persona}
 RECENT EPISODES TO AVOID REPEATING (do not reuse these topics, and pick a clearly different subject):
 {recent}
 
-NARRATION LENGTH: aim for roughly 95-140 words total so the voiceover lands at {min_s}-{max_s} seconds.
+NARRATION LENGTH: aim for roughly 100-125 words total so the voiceover lands at {min_s}-{max_s} seconds.
 
 Return a JSON object with EXACTLY these keys:
 {{
