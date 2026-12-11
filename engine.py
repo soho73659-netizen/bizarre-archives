@@ -778,10 +778,13 @@ TRANSITIONS = ["fade", "slideleft", "slideright", "smoothleft", "smoothright",
 
 
 def _run(cmd, cwd=None):
+    cmd = list(map(str, cmd))
+    if cmd and cmd[0] == "ffmpeg" and "-nostdin" not in cmd:
+        cmd.insert(1, "-nostdin")          # never block on stdin (headless hosts)
     proc = subprocess.run(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if proc.returncode != 0:
         tail = proc.stdout.decode("utf-8", "ignore")[-1500:]
-        raise RuntimeError(f"ffmpeg failed:\n{' '.join(map(str, cmd))}\n---\n{tail}")
+        raise RuntimeError(f"ffmpeg failed:\n{' '.join(cmd)}\n---\n{tail}")
 
 
 def probe_duration(path) -> float:
@@ -794,7 +797,9 @@ def probe_duration(path) -> float:
 # ---------------------------------------------------------------- motion clip
 def render_motion_clip(img, dur, idx, out):
     frames = max(2, round(dur * FPS))
-    W2, H2 = VIDEO_W * 2, VIDEO_H * 2
+    # oversample 1.5x is plenty of headroom for the 1.30x max zoom while using far
+    # less memory than a 2x (4K) intermediate - keeps the encode light on 1 GB hosts.
+    W2, H2 = VIDEO_W * 3 // 2, VIDEO_H * 3 // 2
     cx = "iw/2-(iw/zoom/2)"
     cy = "ih/2-(ih/zoom/2)"
     effect = idx % 6
@@ -823,19 +828,23 @@ def render_motion_clip(img, dur, idx, out):
 
 
 # ---------------------------------------------------------------- video chain
-def build_silent_video(clip_paths, clip_durs, out, rng):
+# Cross-fading every clip in ONE filter graph needs ffmpeg to hold frames for all
+# inputs at once (a 13-input graph peaked at ~1.2 GB -> OOM on 1 GB hosts like
+# Streamlit Community Cloud). We therefore merge in small chunks so at most
+# XFADE_GROUP inputs are ever decoded at the same time.
+XFADE_GROUP = 3
+
+
+def _xfade_group(clip_paths, clip_durs, out, rng):
+    """Cross-fade a small list of clips (<= XFADE_GROUP) into one file."""
     n = len(clip_paths)
     if n == 1:
-        _run(["ffmpeg", "-y", "-i", str(clip_paths[0]), "-an",
-              "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
-              "-pix_fmt", "yuv420p", str(out)])
-        return str(out)
-
+        shutil.copy(str(clip_paths[0]), str(out))
+        return
     trans = [rng.choice(TRANSITIONS) for _ in range(n - 1)]
     cmd = ["ffmpeg", "-y"]
     for p in clip_paths:
         cmd += ["-i", str(p)]
-
     parts = []
     L = clip_durs[0]
     prev = "[0:v]"
@@ -851,6 +860,36 @@ def build_silent_video(clip_paths, clip_durs, out, rng):
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
             "-pix_fmt", "yuv420p", "-an", str(out)]
     _run(cmd)
+
+
+def build_silent_video(clip_paths, clip_durs, out, rng):
+    out = Path(out)
+    paths = [Path(p) for p in clip_paths]
+    durs = list(clip_durs)
+
+    if len(paths) <= XFADE_GROUP:
+        _xfade_group(paths, durs, out, rng)
+        return str(out)
+
+    level = 0
+    while len(paths) > 1:
+        next_paths, next_durs = [], []
+        for start in range(0, len(paths), XFADE_GROUP):
+            gp = paths[start:start + XFADE_GROUP]
+            gd = durs[start:start + XFADE_GROUP]
+            if len(gp) == 1:
+                next_paths.append(gp[0])
+                next_durs.append(gd[0])
+                continue
+            outp = out.parent / f"xf_{level}_{len(next_paths)}.mp4"
+            _xfade_group(gp, gd, outp, rng)
+            next_paths.append(outp)
+            next_durs.append(sum(gd) - XFADE_DUR * (len(gd) - 1))
+        paths, durs = next_paths, next_durs
+        level += 1
+
+    if Path(paths[0]) != out:
+        shutil.move(str(paths[0]), str(out))
     return str(out)
 
 
