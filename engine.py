@@ -439,7 +439,11 @@ def _gen_huggingface(prompt, seed, timeout):
 
 
 def _gen_cloudflare(prompt, seed, timeout):
-    """Cloudflare Workers AI (free daily allowance). Returns JPEG/PNG bytes."""
+    """Cloudflare Workers AI (free daily allowance). Returns JPEG/PNG bytes.
+
+    The endpoint may return EITHER raw bytes (content-type image/* or
+    application/octet-stream) OR JSON {"result": {"image": "<base64>"}}, depending
+    on the model - so accept both, plus a data-URI base64 prefix."""
     if not (CF_ACCOUNT and CF_TOKEN):
         raise RuntimeError("CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN not set.")
     url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT}/ai/run/{CF_MODEL}"
@@ -450,52 +454,72 @@ def _gen_cloudflare(prompt, seed, timeout):
         payload = {"prompt": prompt, "seed": seed,
                    "width": 768, "height": 1344, "num_steps": CF_STEPS or 20}
     r = requests.post(url, headers=headers, json=payload, timeout=timeout, proxies=PROXIES)
-    ctype = (r.headers.get("content-type") or "").lower()
-    if r.status_code == 200 and ctype.startswith("image"):
-        return r.content, None
-    if r.status_code == 200:
-        data = r.json()
-        img = (data.get("result") or {}).get("image")
-        if img:
-            return base64.b64decode(img), None
-    # surface quota / auth problems clearly
-    detail = r.text[:200]
+
     if r.status_code in (401, 403):
-        raise RuntimeError(f"Cloudflare auth failed ({r.status_code}). Check your token. {detail}")
+        raise RuntimeError(f"Cloudflare auth failed ({r.status_code}). Check your token. {r.text[:200]}")
     if r.status_code == 429:
         return None, _RETRY_DEFAULT
-    raise RuntimeError(f"Cloudflare image error {r.status_code}: {detail}")
+    if r.status_code == 200:
+        ctype = (r.headers.get("content-type") or "").lower()
+        if ctype.startswith("image") or ctype.startswith("application/octet-stream"):
+            if _ok(r.content):
+                return r.content, None
+        # JSON body -> base64 image under result.image (strip any data: prefix)
+        try:
+            data = r.json()
+        except Exception:
+            data = None
+        if isinstance(data, dict):
+            img = (data.get("result") or {}).get("image")
+            if img:
+                if isinstance(img, str) and img.lstrip().startswith("data:"):
+                    img = img.split(",", 1)[-1]
+                try:
+                    blob = base64.b64decode(img)
+                    if _ok(blob):
+                        return blob, None
+                except Exception:
+                    pass
+        if _ok(r.content):            # not JSON but still a real image
+            return r.content, None
+    raise RuntimeError(f"Cloudflare image error {r.status_code}: {r.text[:200]}")
 
 
 def generate_image(prompt: str, out_path, seed=None, model="flux",
                    timeout=180, retries=5) -> str:
-    """Generate one image through the active backend."""
+    """Generate one image, falling back to the keyless backend if the primary
+    service fails - so a render never dies on one flaky provider."""
     out_path = Path(out_path)
     seed = seed if seed is not None else random.randint(1, 2_000_000_000)
+    order = [BACKEND] + ([] if BACKEND == "pollinations" else ["pollinations"])
     last_err = None
-    for attempt in range(retries):
-        try:
-            if BACKEND == "cloudflare":
-                content, wait = _gen_cloudflare(prompt, seed, timeout)
-            elif BACKEND == "huggingface":
-                content, wait = _gen_huggingface(prompt, seed, timeout), None
-            else:
-                _pace_wait()                       # never fire before the window opens
-                content, wait = _gen_pollinations(prompt, seed, model, timeout)
-            if content:
-                Path(out_path).parent.mkdir(parents=True, exist_ok=True)
-                Path(out_path).write_bytes(content)
-                if BACKEND == "pollinations":
-                    _pace_hold(_GAP_BETWEEN)
-                return str(out_path)
-            last_err = "rate-limited"
-            if wait:
-                _pace_hold(wait)                   # honour server's own cooldown
-        except Exception as e:  # noqa: BLE001
-            last_err = str(e)
-            if "auth" in str(e).lower() or "not set" in str(e).lower():
-                raise                              # bad credentials: don't waste retries
-            time.sleep(5 + attempt * 5)
+    for backend in order:
+        # Cloudflare is fast when healthy; cap its retries so a broken call can't
+        # burn ~15 minutes on backoff before we move on to the fallback backend.
+        tries = min(retries, 2) if backend == "cloudflare" else retries
+        for attempt in range(tries):
+            try:
+                if backend == "cloudflare":
+                    content, wait = _gen_cloudflare(prompt, seed, timeout)
+                elif backend == "huggingface":
+                    content, wait = _gen_huggingface(prompt, seed, timeout), None
+                else:
+                    _pace_wait()                   # never fire before the window opens
+                    content, wait = _gen_pollinations(prompt, seed, model, timeout)
+                if content:
+                    out_path.parent.mkdir(parents=True, exist_ok=True)
+                    out_path.write_bytes(content)
+                    if backend == "pollinations":
+                        _pace_hold(_GAP_BETWEEN)
+                    return str(out_path)
+                last_err = "rate-limited"
+                if wait:
+                    _pace_hold(wait)               # honour the server's own cooldown
+            except Exception as e:  # noqa: BLE001
+                last_err = str(e)
+                if "auth" in last_err.lower() or "not set" in last_err.lower():
+                    break                          # bad credentials: jump to the fallback backend
+                time.sleep(2 + attempt * 3)
     raise RuntimeError(f"Image failed for '{prompt[:60]}...': {last_err}")
 
 
