@@ -943,25 +943,30 @@ LOOPS seamlessly so viewers rewatch.
 
 HARD RULES
 - One specific TRUE historical subject per episode. No fiction, no mixing two stories.
-- FIDELITY: stick to well-documented facts. Never invent intermediary steps, unnamed
-  characters, quotes, or sensory details that aren't part of the historical record.
+- FIDELITY: stick to well-documented facts and figures. Never invent intermediary steps,
+  unnamed characters, quotes or details, and NEVER exaggerate the scale of events, numbers,
+  casualties or destruction - use the verified figures (say "over three hundred thousand
+  gallons", not "millions"; "a row of tenements", not "an entire neighborhood").
 - SPOILER-FREE HOOK: the first line (0:00-0:03) teases a mystery/paradox/clue. It must
   NEVER reveal the payoff/twist.
 - Tight, fact-dense body: short punchy sentences, exact dates and numbers, rising stakes.
 - PAYOFF BEFORE THE LOOP (critical): the body MUST state the answer/twist explicitly (who,
   what, why) and fully resolve the hook's question BEFORE any looping language. NEVER end on an
   unresolved tease, and never say "revealed the shocking truth about..." without saying what it was.
-- LOOP TAIL: only AFTER the payoff is spoken, end with a SHORT bridge (~4-12 words, e.g.
-  "and it all started with a single coin...") that flows straight back into the opening line when
-  the Short replays. The bridge must not introduce new suspense or withhold anything.
+- LOOP TAIL: only AFTER the payoff is spoken, end with a SHORT bridge (~4-12 words) that flows
+  GRAMMATICALLY into the opening line on replay (e.g. bridge "...and it all began when you" +
+  opening "Imagine walking down a London street..."). Do not introduce new suspense.
 - Total spoken narration must land within 30-50 seconds when read aloud (~90-150 words).
-- Written to be SPOKEN by a TTS narrator: no stage directions, no bracketed tags, no emojis
-  inside the narration text, no "(pause)".
+- Written to be SPOKEN by a TTS narrator: no stage directions, no bracketed tags, no "(pause)".
+- Write ALL dates, years and numbers as WORDS, not digits (e.g. "October seventeenth, eighteen
+  fourteen", "three thousand five hundred barrels") so the narrator never misreads them.
 - NO emojis anywhere in narration or subtitle text.
 - Vary sentence openings and rhythm so no two scripts feel templated.
 
 IMAGE PROMPTS (for an AI text-to-image model, vertical framing):
-- Exactly 10-12 prompts, in story order, each 1-2 vivid sentences.
+- Exactly 10-12 prompts in STRICT chronological story order (no out-of-order beats).
+- ONE consistent visual STYLE and MEDIUM across ALL frames: realistic documentary photography
+  only. NEVER mix photorealism with illustration, oil painting, cartoon or 3D-render looks.
 - Frame 1 (the 0:00-0:03 hook shot) must visually show a mysterious clue/tension and must
   NEVER reveal the climax, the twist, or the answer.
 - Front-load: subject + camera framing (close-up / wide / macro / dutch angle) + historical era.
@@ -972,8 +977,9 @@ IMAGE PROMPTS (for an AI text-to-image model, vertical framing):
 - PERIOD-ACCURATE details and lighting for the stated era (no anachronisms).
 - Any on-screen text must be in short quotes (1-4 words max). Do not mention aspect ratio.
 
-SUBTITLE HIGHLIGHTS: list the exact power-words/dates/numbers/entities to color-pop on screen
-(short exact strings copied verbatim from the narration, e.g. "February 1980", "$5,800", "D.B. Cooper").
+SUBTITLE HIGHLIGHTS: list the power-words/dates/numbers/entities to color-pop on screen. Each must
+be an exact, case-matched SUBSTRING copied verbatim from the narration (e.g. "eighteen fourteen",
+"three thousand five hundred barrels", "St Giles").
 
 Return ONLY valid JSON matching the requested schema. No commentary.
 """
@@ -1001,7 +1007,7 @@ Return a JSON object with EXACTLY these keys:
   "body": "the tight fact-dense middle narration (dates, numbers, rising stakes) that ENDS by explicitly stating the answer/twist",
   "loop_tail": "short bridge sentence (~4-12 words) spoken AFTER the payoff, flowing back into the opening line on replay",
   "image_prompts": ["prompt 1 (hook shot, spoiler-free)", "prompt 2", "... up to 12 total"],
-  "subtitle_highlights": ["exact date/number/name strings to color-pop"],
+  "subtitle_highlights": ["exact, case-matched substrings of the narration to color-pop"],
   "motion_notes": [{{"segment": "0:00-0:03", "motion": "image motion idea", "sfx": "sound effect idea"}}],
   "ai_disclosure": "YES or NO + one-line reason for the YouTube 'altered/synthetic content' box"
 }}

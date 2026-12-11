@@ -49,9 +49,11 @@ Check, in this order:
    teases a reveal ("revealed the shocking truth about...") without delivering it.
 3. LENGTH - will the voiceover land in 30-50 seconds (~90-150 words)?
 4. GRAMMAR & TTS - are dates/numbers written out in words for a narrator? Any awkward phrasing?
-5. FACTS - any unsupported claims, wrong dates, or invented details?
-6. IMAGE PROMPTS - exact count (10-12), story order, one CONSISTENT color palette, period-accurate,
-   no spoilers in frame 1?
+5. FACTS - any unsupported claims, wrong dates, invented details, or EXAGGERATED scale
+   (too many gallons/millions, overblown destruction)?
+6. IMAGE PROMPTS - exact count (10-12), STRICT chronological order, ONE consistent visual
+   style/medium (all photorealistic - no mixing illustration/oil-painting/3D), one consistent
+   color palette, period-accurate, no spoilers in frame 1?
 7. HIGHLIGHTS - are they exact substrings of the voiceover?
 Put the single most important fix first, then the rest. Quote the exact line you would change."""
 
