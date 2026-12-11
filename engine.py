@@ -31,7 +31,7 @@ Central configuration for the Bizarre Archives auto-agent.
 All tunable knobs live here so nothing else needs editing.
 Environment variables (set these in your Hugging Face Space "Settings -> Variables and secrets"):
   GEMINI_API_KEY  - your free Google AI Studio key (REQUIRED for script writing)
-  GEMINI_MODEL    - optional, default gemini-2.5-flash
+  GEMINI_MODEL    - optional, default gemini-3.5-flash-lite
   CAPTION_FONT    - optional, default "Noto Sans"
 """
 
@@ -72,7 +72,7 @@ BASE_COLOR = "&H00FFFFFF&"        # white
 
 # ---------------------------------------------------------------- script / LLM
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip()
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
 
 # ---------------------------------------------------------------- network
 # Only used when running behind a proxy (e.g. a sandbox). Empty on Hugging Face Spaces.
@@ -106,11 +106,32 @@ def _extract_json(text: str) -> dict:
     raise LLMError("Could not parse JSON from model response")
 
 
+# Google retires model names over time and new accounts only get the newest ones,
+# so if the requested model is unavailable we transparently fall back through a list.
+GEMINI_FALLBACK_MODELS = [
+    "gemini-4-hydrogen",
+    "gemini-3.8-flash",
+    "gemini-3.5-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-2.5-flash",
+]
+_working_model = None
+
+
+def _model_chain(model: str):
+    """Requested model first, then any known-good alternatives (deduped)."""
+    chain = []
+    for m in ([_working_model] if _working_model else []) + [model] + GEMINI_FALLBACK_MODELS:
+        if m and m not in chain:
+            chain.append(m)
+    return chain
+
+
 def gemini_generate_json(system: str, user: str, api_key: str, model: str,
                          temperature: float = 1.15, timeout: int = 180) -> dict:
+    global _working_model
     if not api_key:
         raise LLMError("Missing GEMINI_API_KEY. Add it in Space settings as a secret.")
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     body = {
         "system_instruction": {"parts": [{"text": system}]},
         "contents": [{"role": "user", "parts": [{"text": user}]}],
@@ -120,16 +141,24 @@ def gemini_generate_json(system: str, user: str, api_key: str, model: str,
             "responseMimeType": "application/json",
         },
     }
-    r = requests.post(url, params={"key": api_key}, json=body,
-                      timeout=timeout, proxies=PROXIES)
-    if r.status_code != 200:
+    last_err = None
+    for m in _model_chain(model):
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent"
+        r = requests.post(url, params={"key": api_key}, json=body,
+                          timeout=timeout, proxies=PROXIES)
+        if r.status_code == 200:
+            try:
+                text = r.json()["candidates"][0]["content"]["parts"][0]["text"]
+            except (KeyError, IndexError):
+                raise LLMError(f"Unexpected Gemini response: {r.text[:400]}")
+            _working_model = m          # remember what worked for the next call
+            return _extract_json(text)
+        # model retired / not enabled for this account / rate-limited -> try the next name
+        if r.status_code in (400, 404, 429):
+            last_err = LLMError(f"Gemini error {r.status_code} (model {m}): {r.text[:300]}")
+            continue
         raise LLMError(f"Gemini error {r.status_code}: {r.text[:400]}")
-    data = r.json()
-    try:
-        text = data["candidates"][0]["content"]["parts"][0]["text"]
-    except (KeyError, IndexError):
-        raise LLMError(f"Unexpected Gemini response: {json.dumps(data)[:400]}")
-    return _extract_json(text)
+    raise last_err or LLMError("Gemini request failed for all known models")
 
 
 """
