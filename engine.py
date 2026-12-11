@@ -1014,22 +1014,27 @@ HARD RULES
 - SPOILER-FREE HOOK: the first line (0:00-0:03) teases a mystery/paradox/clue. It must
   NEVER reveal the payoff/twist, and must NOT name the episode's key subject/object or the answer
   - keep it intriguing with a vague phrase (e.g. say "an unlikely weapon", NOT "camels").
-- ACCURATE, NON-CLICKBAIT TITLE: the title must be truthful. NEVER use a superlative
-  ("deadliest", "worst", "most dangerous", "greatest") unless it is literally and
-  verifiably true, and NEVER add unverified modifiers like "secretly", "hidden" or "top-secret"
-  unless the event truly was covert. Prefer vivid-but-accurate wording; otherwise describe the
-  subject plainly.
+- ACCURATE, NON-CLICKBAIT TITLE & COPY: the title and descriptions must describe the WHOLE story
+  and must be truthful. NEVER use a superlative ("deadliest", "worst", "most dangerous",
+  "greatest") unless it is literally and verifiably true, and NEVER use sensational or unverified
+  modifiers like "secretly", "secret", "hidden", "top-secret", "terrifying", "horrifying" unless the
+  event truly was - describe the real hook instead (e.g. "impossibly advanced" for an ancient
+  computer). In the TITLE, DESCRIPTIONS and TAGS write years as normal DIGITS ("1901", "1856"): the
+  spelled-out-numbers rule below applies to the NARRATION ONLY.
 - Tight, fact-dense body: short punchy sentences, exact dates and numbers, rising stakes.
 - PAYOFF BEFORE THE LOOP (critical): the body MUST state the answer/twist explicitly (who,
   what, why) and fully resolve the hook's question BEFORE any looping language. NEVER end on an
   unresolved tease, and never say "revealed the shocking truth about..." without saying what it was.
 - LOOP TAIL: after the payoff, end the narration with ONLY a short, COMPLETE, grammatical
   lead-in phrase (~4-12 words) that makes the opening line feel like its natural continuation on
-  replay. GOOD: "...and the whole nightmare began when" / "...and that strange saga began when".
-  BAD (never do this): "...when the War Department realized that" (dangling, unfinished sentence
-  that teases a reveal), or "only to discover that...". NEVER repeat, quote or include the opening
-  line inside the narration, never end on a teased reveal, and never leave a drifting clause - the
-  hook is spoken once, at the very start, and the video loop handles the repeat.
+  replay. Start it with a CAPITAL letter. GOOD (tone-neutral): "...and that strange story began
+  when..." / "...and it all started when..." / "...and the whole mystery began when...". Keep the
+  wording neutral and MATCH the episode's tone - do NOT use scary words ("nightmare", "horror",
+  "terror") unless the story genuinely is terrifying. BAD (never do this): "...when the War
+  Department realized that" (dangling, unfinished sentence that teases a reveal), or "only to
+  discover that...". NEVER repeat, quote or include the opening line inside the narration, never end
+  on a teased reveal, and never leave a drifting clause - the hook is spoken once, at the very start,
+  and the video loop handles the repeat.
 - The narration (hook_line + body + loop_tail) is read ONCE, top to bottom - never append the
   hook again anywhere in it.
 - Total spoken narration must land within 30-50 seconds when read aloud (~90-150 words).
@@ -1047,10 +1052,11 @@ IMAGE PROMPTS (for an AI text-to-image model, vertical framing):
 - Frame 1 (the 0:00-0:03 hook shot) must visually show a mysterious clue/tension and must
   NEVER reveal the climax, the twist, or the answer.
 - Front-load: subject + camera framing (close-up / wide / macro / dutch angle) + historical era.
-- Single clear light source, realistic lens (35mm / 50mm / 85mm), rich contrast, subtle film grain.
-- In image prompts (UNLIKE the narration) use normal digits and standard camera/era terms -
-  "35mm lens", "50mm lens", "19th-century" - these parse cleanly in an image model; do NOT spell
-  them out as words.
+- Single clear light source, rich contrast, subtle film grain.
+- In image prompts ALWAYS write the lens as DIGITS glued to "mm": "35mm", "50mm", "85mm" - NEVER
+  "thirty-five millimeter", "fifty millimeter". Write the era as "19th-century". The
+  spelled-out-numbers rule is for the NARRATION ONLY; it must NEVER leak into image prompts,
+  titles or descriptions.
 - ONE CONSISTENT COLOR GRADE across ALL frames: choose a single palette (e.g. "muted teal-and-amber,
   high contrast") and repeat it in every prompt. Do not mix black-and-white with color unless the
   entire set is deliberately black-and-white.
@@ -1060,6 +1066,22 @@ IMAGE PROMPTS (for an AI text-to-image model, vertical framing):
 SUBTITLE HIGHLIGHTS: list the power-words/dates/numbers/entities to color-pop on screen. Each must
 be an exact, case-matched SUBSTRING copied verbatim from the narration (e.g. "eighteen fourteen",
 "three thousand five hundred barrels", "St Giles").
+
+GOLD-STANDARD REFERENCE (study the SHAPE only - NEVER reuse these topics or exact wording).
+Notice: the hook stays spoiler-free, the body delivers the payoff, the tail is a short neutral
+lead-in that starts with a capital letter, the title uses DIGITS for the year, and the image lens is
+written as digits:
+  Example - 1901 Antikythera shipwreck
+    title: "A corroded lump of bronze from 1901 hid an impossibly advanced secret ⚙️🌊 #BizarreArchives"
+    hook_line: "Divers off a remote Greek island in nineteen zero one pulled this corroded lump of
+      bronze from a sunken Roman ship, expecting gold."
+    body: "...X-ray scans revealed thirty interlocking gear wheels and ancient Greek calendar scales
+      inside the fragments. Researchers proved it was an advanced gear system built two centuries
+      before Christ... deciphering its dials revealed the world's first known analog computer."
+    loop_tail: "And the whole discovery began when..."
+    example image prompt: "Realistic documentary photography, close-up of a corroded green bronze
+      artifact on a dark seafloor, muted teal-and-amber color palette, high contrast, subtle film
+      grain, 50mm lens."
 
 Return ONLY valid JSON matching the requested schema. No commentary.
 """
@@ -1170,8 +1192,117 @@ def _clean_loop_tail(tail: str) -> str:
     return t
 
 
+def _capitalize(s: str) -> str:
+    """Upper-case the first letter (skipping leading punctuation like '...')."""
+    s = (s or "").strip()
+    for i, ch in enumerate(s):
+        if ch.isalpha():
+            return s[:i] + ch.upper() + s[i + 1:]
+    return s
+
+
+# ---------------------------------------------------------------- auto-lint
+# Mechanical double-checks applied to EVERY generated package so a bad detail can
+# never reach the render, even if the model ignores a rule.
+_NUM_WORD = (r"(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|"
+             r"fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|"
+             r"seventy|eighty|ninety|hundred)")
+_COMPOUND = rf"{_NUM_WORD}(?:[\s-]+{_NUM_WORD}){{0,2}}"
+_MM_RE = re.compile(rf"\b({_COMPOUND})\s+millimet(?:er|re)s?\b", re.I)
+_ONES = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
+         "nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14,
+         "fifteen": 15, "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19, "zero": 0}
+_TENS = {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70,
+         "eighty": 80, "ninety": 90}
+
+
+def _num_from_words(s: str):
+    total, cur = 0, 0
+    for w in re.split(r"[\s-]+", s.lower().strip()):
+        if not w or w == "and":
+            continue
+        if w in _ONES:
+            cur += _ONES[w]
+        elif w in _TENS:
+            cur += _TENS[w]
+        elif w == "hundred":
+            cur = (cur or 1) * 100
+        else:
+            return None
+    total += cur
+    return total or None
+
+
+def _fix_lens_digits(text: str) -> str:
+    """Force spelled-out lens values to digits: 'fifty millimeter lens' -> '50mm lens'."""
+    def repl(m):
+        val = _num_from_words(m.group(1))
+        return f"{val}mm" if val else m.group(0)
+    return _MM_RE.sub(repl, text or "")
+
+
+def _filter_highlights(highlights, narration: str):
+    """Keep only highlights that really are substrings of the narration (verbatim)."""
+    low = (narration or "").lower()
+    out = []
+    for h in highlights or []:
+        h = (h or "").strip()
+        if h and h.lower() in low and h not in out:
+            out.append(h)
+    return out
+
+
+def _polish_package(out: dict) -> dict:
+    """Deterministic lint pass applied to every package before it is shown/rendered."""
+    out["image_prompts"] = [_fix_lens_digits(p) for p in (out.get("image_prompts") or [])][:12]
+    if out.get("loop_tail"):
+        out["loop_tail"] = _capitalize(out["loop_tail"])
+    out["subtitle_highlights"] = _filter_highlights(out.get("subtitle_highlights"), out.get("voiceover_text", ""))
+    return out
+
+
+# ---------------------------------------------------------------- double-check
+# A second, cheap Gemini pass that audits the draft against the hard rules and
+# returns a corrected copy, so obvious mistakes are caught BEFORE the user sees them.
+_VERIFY_SYSTEM = """You are the quality-control editor for "Bizarre Archives" (short vertical history
+shorts for a US audience). You receive a DRAFT episode JSON and return a CORRECTED episode JSON with
+EXACTLY the same keys. Fix ONLY what violates a rule; copy every field that already complies
+UNCHANGED. Keep the same facts and the same topic - do not invent anything new.
+
+RULES TO ENFORCE
+1. SPOILER-FREE HOOK: the hook must NOT name the episode's key subject/object or the answer.
+2. PAYOFF BEFORE LOOP: the body must state the answer/twist explicitly; the loop_tail must be a
+   short (~4-12 word) COMPLETE lead-in that starts with a CAPITAL letter, matches the story's tone,
+   and does NOT use scary words (nightmare/horror/terror) unless the story is genuinely terrifying.
+3. TITLE & COPY: truthful; write years as DIGITS (1901); no superlatives and no sensational or
+   unverified modifiers (secretly, secret, hidden, top-secret, terrifying, horrifying) unless
+   literally true.
+4. IMAGE PROMPTS: 10-12 in strict chronological order; ONE photorealistic medium; ONE repeated
+   color palette; lens written as digits ("50mm"); period-accurate; frame 1 spoiler-free.
+5. NUMBERING: the NARRATION spells numbers/dates as words; the title/descriptions use digits.
+6. SUBTITLE HIGHLIGHTS: each must be an EXACT substring of the narration; drop any that are not.
+
+Return ONLY the corrected JSON, no commentary."""
+
+
+def _verify_script(data: dict, api_key: str, model: str) -> dict:
+    """Second-pass audit. On any failure, silently keep the original draft."""
+    try:
+        fixed = gemini_generate_json(_VERIFY_SYSTEM, json.dumps(data, ensure_ascii=False),
+                                     api_key, model, temperature=0.25)
+    except Exception:
+        return data
+    if not isinstance(fixed, dict):
+        return data
+    merged = dict(data)
+    for k, v in fixed.items():
+        if v:                      # only accept a non-empty correction
+            merged[k] = v
+    return merged
+
+
 def write_script(genre_choice=None, persona_choice=None, custom_topic=None,
-                 api_key=None, model=None) -> dict:
+                 api_key=None, model=None, verify=True) -> dict:
     api_key = api_key or GEMINI_API_KEY
     model = model or GEMINI_MODEL
     if not api_key:
@@ -1194,6 +1325,9 @@ def write_script(genre_choice=None, persona_choice=None, custom_topic=None,
         user += f"\n\nIMPORTANT: The user REQUIRES this exact subject: {custom_topic}\n"
 
     data = gemini_generate_json(SYSTEM, user, api_key, model, temperature=1.15)
+    if verify:
+        # Double-check pass: audit the draft against the hard rules and auto-correct.
+        data = _verify_script(data, api_key, model)
 
     hook = _clean_narration(data.get("hook_line", ""))
     body = _clean_narration(data.get("body", ""))
@@ -1204,12 +1338,13 @@ def write_script(genre_choice=None, persona_choice=None, custom_topic=None,
     # Safety net: trim a dangling, unfinished terminal clause (e.g. "...realized that")
     # that would otherwise glue nonsense onto the opening line on replay.
     tail = _clean_loop_tail(tail)
+    tail = _capitalize(tail)
     voiceover = " ".join(x for x in (hook, body, tail) if x).strip()
 
     prompts = [p for p in (data.get("image_prompts") or []) if p]
     highlights = [h for h in (data.get("subtitle_highlights") or []) if h]
 
-    return {
+    return _polish_package({
         "topic": data.get("topic", custom_topic or genre),
         "genre": genre,
         "persona": persona_obj["name"],
@@ -1229,7 +1364,7 @@ def write_script(genre_choice=None, persona_choice=None, custom_topic=None,
         "subtitle_highlights": highlights,
         "motion_notes": data.get("motion_notes", []),
         "ai_disclosure": data.get("ai_disclosure", ""),
-    }
+    })
 
 
 # ---------------------------------------------------------------------------
@@ -1336,7 +1471,7 @@ def script_from_narration(narration_text, genre_choice=None, persona_choice=None
     prompts = [p for p in (data.get("image_prompts") or []) if p]
     highlights = [h for h in (data.get("subtitle_highlights") or []) if h]
 
-    return {
+    return _polish_package({
         "topic": data.get("topic", genre),
         "genre": genre,
         "persona": persona_obj["name"],
@@ -1356,7 +1491,7 @@ def script_from_narration(narration_text, genre_choice=None, persona_choice=None
         "subtitle_highlights": highlights,
         "motion_notes": data.get("motion_notes", []),
         "ai_disclosure": data.get("ai_disclosure", ""),
-    }
+    })
 
 
 """End-to-end episode pipeline: script -> images -> voice -> captions -> video."""
