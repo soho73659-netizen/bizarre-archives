@@ -943,11 +943,17 @@ LOOPS seamlessly so viewers rewatch.
 
 HARD RULES
 - One specific TRUE historical subject per episode. No fiction, no mixing two stories.
+- FIDELITY: stick to well-documented facts. Never invent intermediary steps, unnamed
+  characters, quotes, or sensory details that aren't part of the historical record.
 - SPOILER-FREE HOOK: the first line (0:00-0:03) teases a mystery/paradox/clue. It must
   NEVER reveal the payoff/twist.
 - Tight, fact-dense body: short punchy sentences, exact dates and numbers, rising stakes.
-- LOOP TAIL: the final spoken line must be a grammatical bridge that flows straight back
-  into the opening line when the Short replays (e.g. ends on "...it all began when...").
+- PAYOFF BEFORE THE LOOP (critical): the body MUST state the answer/twist explicitly (who,
+  what, why) and fully resolve the hook's question BEFORE any looping language. NEVER end on an
+  unresolved tease, and never say "revealed the shocking truth about..." without saying what it was.
+- LOOP TAIL: only AFTER the payoff is spoken, end with a SHORT bridge (~4-12 words, e.g.
+  "and it all started with a single coin...") that flows straight back into the opening line when
+  the Short replays. The bridge must not introduce new suspense or withhold anything.
 - Total spoken narration must land within 30-50 seconds when read aloud (~90-150 words).
 - Written to be SPOKEN by a TTS narrator: no stage directions, no bracketed tags, no emojis
   inside the narration text, no "(pause)".
@@ -960,6 +966,10 @@ IMAGE PROMPTS (for an AI text-to-image model, vertical framing):
   NEVER reveal the climax, the twist, or the answer.
 - Front-load: subject + camera framing (close-up / wide / macro / dutch angle) + historical era.
 - Single clear light source, realistic lens (35mm / 50mm / 85mm), rich contrast, subtle film grain.
+- ONE CONSISTENT COLOR GRADE across ALL frames: choose a single palette (e.g. "muted teal-and-amber,
+  high contrast") and repeat it in every prompt. Do not mix black-and-white with color unless the
+  entire set is deliberately black-and-white.
+- PERIOD-ACCURATE details and lighting for the stated era (no anachronisms).
 - Any on-screen text must be in short quotes (1-4 words max). Do not mention aspect ratio.
 
 SUBTITLE HIGHLIGHTS: list the exact power-words/dates/numbers/entities to color-pop on screen
@@ -988,8 +998,8 @@ Return a JSON object with EXACTLY these keys:
   "tags": "full comma-separated tag block (#shorts, #history, #bizarrehistory, ... 15 tags)",
   "voice_direction": "one sentence describing tone/speed/delivery for THIS episode's narrator",
   "hook_line": "spoiler-free 0:00-0:03 hook sentence",
-  "body": "the tight fact-dense middle narration (dates, numbers, rising stakes)",
-  "loop_tail": "final bridge sentence that flows back into the opening line on replay",
+  "body": "the tight fact-dense middle narration (dates, numbers, rising stakes) that ENDS by explicitly stating the answer/twist",
+  "loop_tail": "short bridge sentence (~4-12 words) spoken AFTER the payoff, flowing back into the opening line on replay",
   "image_prompts": ["prompt 1 (hook shot, spoiler-free)", "prompt 2", "... up to 12 total"],
   "subtitle_highlights": ["exact date/number/name strings to color-pop"],
   "motion_notes": [{{"segment": "0:00-0:03", "motion": "image motion idea", "sfx": "sound effect idea"}}],
