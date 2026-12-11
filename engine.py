@@ -1040,7 +1040,11 @@ HARD RULES
 - One specific TRUE historical subject per episode. No fiction, no mixing two stories.
 - ACCURACY FIRST: use only well-documented facts you are genuinely confident about. Never guess
   a specific date, location, branch of service, quantity, or name - if unsure, use a general
-  phrasing or leave it out. Keep the chronology correct. Prefer understatement to exaggeration.
+  phrasing or leave it out. A PRECISE but unverified number is WORSE than a vague phrase: if you
+  are not certain of an exact figure (depth, dollar value, distance, death toll, size), do NOT
+  state a precise number - write a cautious phrase instead (e.g. "thousands of feet deep",
+  "a fortune in gold", "nearly six hundred souls"). Keep the chronology correct. Prefer
+  understatement to exaggeration.
 - FIDELITY: stick to well-documented facts and figures. Never invent intermediary steps,
   unnamed characters, quotes, mechanics or details, and NEVER exaggerate the scale of events,
   numbers or destruction - use the verified figures (say "over three hundred thousand gallons",
@@ -1060,7 +1064,10 @@ HARD RULES
   modifiers like "secretly", "secret", "hidden", "top-secret", "terrifying", "horrifying" unless the
   event truly was - describe the real hook instead (e.g. "impossibly advanced" for an ancient
   computer). In the TITLE, DESCRIPTIONS and TAGS write years as normal DIGITS ("1901", "1856"): the
-  spelled-out-numbers rule below applies to the NARRATION ONLY.
+  spelled-out-numbers rule below applies to the NARRATION ONLY. The title and descriptions may only
+  restate facts your narration already supports - NEVER attribute an action to people that they
+  physically could not have done (e.g. scuba divers recovering a wreck thousands of feet down; say a
+  robotic submersible located it).
 - Tight, fact-dense body: short punchy sentences, exact dates and numbers, rising stakes.
 - PAYOFF BEFORE THE LOOP (critical): the body MUST state the answer/twist explicitly (who,
   what, why) and fully resolve the hook's question BEFORE any looping language. NEVER end on an
@@ -1086,7 +1093,10 @@ HARD RULES
 - Written to be SPOKEN by a TTS narrator: no stage directions, no bracketed tags, no "(pause)".
 - Narrator numbers: in the NARRATION (hook, body, tail) write all dates, years and numbers as
   WORDS, not digits (e.g. "October seventeenth, eighteen fourteen", "three thousand five hundred
-  barrels") so the narrator never misreads them. This applies to the NARRATION ONLY.
+  barrels") so the narrator never misreads them. Pronounce YEARS the way a US narrator says them:
+  "1814" -> "eighteen fourteen", "1942" -> "nineteen forty-two", and any year ending 00-09 uses
+  "oh-N" ("1708" -> "seventeen oh-eight", "1901" -> "nineteen oh-one") - NEVER "seventeen hundred
+  and eight". This applies to the NARRATION ONLY.
 - NO emojis anywhere in narration or subtitle text.
 - Vary sentence openings and rhythm so no two scripts feel templated.
 
@@ -1126,6 +1136,11 @@ COMMON MISTAKES TO AVOID (wrong -> right):
 - Frame 1 spoiler: showing the key subject in frame 1 -> show a teaser (a crate, a folder, an empty
   scene), never the reveal.
 - Years in prompts: "B-twenty-five bomber ... nineteen forty-two" -> "B-25 bomber ... 1942".
+- Invented figure: "plunging three thousand feet" (made-up) -> a documented figure or a cautious
+  phrase ("plunging thousands of feet").
+- Impossible actor: "divers uncovered the wreck" at two thousand feet -> "a robotic submersible
+  located the wreck".
+- Spoken year: "seventeen hundred and eight" -> "seventeen oh-eight".
 - Endings: stopping on the accident -> add the real resolution ("...and the project was canceled in
   nineteen forty-four before it was ever used").
 - Title length: a title over 100 characters -> shorten it (including the emojis and hashtags).
@@ -1136,7 +1151,7 @@ lead-in that starts with a capital letter, the title uses DIGITS for the year, a
 written as digits:
   Example - 1901 Antikythera shipwreck
     title: "A corroded lump of bronze from 1901 hid an impossibly advanced secret ⚙️🌊 #BizarreArchives"
-    hook_line: "Divers off a remote Greek island in nineteen zero one pulled this corroded lump of
+    hook_line: "Divers off a remote Greek island in nineteen oh-one pulled this corroded lump of
       bronze from a sunken Roman ship, expecting gold."
     body: "...X-ray scans revealed thirty interlocking gear wheels and ancient Greek calendar scales
       inside the fragments. Researchers proved it was an advanced gear system built two centuries
@@ -1342,6 +1357,19 @@ def _fix_letter_numbers(text: str) -> str:
     return _LETTERNUM_RE.sub(repl, text or "")
 
 
+# Spoken years: "seventeen hundred and eight" reads awkwardly on TTS - a US narrator
+# says "seventeen oh-eight". Only years whose last two digits are 00-09 use this form.
+_DECADE = r"(nineteen|eighteen|seventeen|sixteen|fifteen|fourteen|thirteen|twelve|eleven|ten)"
+_HUNDRED_AND_RE = re.compile(
+    rf"\b{_DECADE}\s+hundred\s+and\s+"
+    r"(one|two|three|four|five|six|seven|eight|nine)\b", re.I)
+
+
+def _fix_spoken_years(text: str) -> str:
+    """'seventeen hundred and eight' -> 'seventeen oh-eight' (natural US year tone)."""
+    return _HUNDRED_AND_RE.sub(lambda m: f"{m.group(1)} oh-{m.group(2)}", text or "")
+
+
 def _fix_image_terms(text: str) -> str:
     """Normalise one image prompt: one framing, digits for lens/years/model numbers."""
     return _fix_letter_numbers(_fix_years(_fix_lens_digits(_collapse_shots(text))))
@@ -1399,13 +1427,19 @@ RULES TO ENFORCE
    spaces, emojis and hashtags; if the title is 100 characters or more, rewrite it shorter. Write
    years as DIGITS (1901); no superlatives and no sensational or unverified modifiers (secretly,
    secret, hidden, top-secret, terrifying, horrifying) unless literally true.
-4. FACTS: never exaggerate - name only the specific structures/quantities actually lost (say "torched
-   a hangar and a car", never "burned down an air base"); never inflate numbers.
+4. FACTS: never exaggerate or invent - name only the specific structures/quantities actually lost
+   (say "torched a hangar and a car", never "burned down an air base"); never inflate numbers. If a
+   precise figure looks invented or unverifiable (depth, dollar value, distance), replace it with a
+   cautious phrase ("thousands of feet deep", "a fortune"). Never attribute an action to people that
+   they physically could not have done - e.g. scuba divers cannot reach a wreck thousands of feet
+   down (use "a robotic submersible located the wreck"); fix the title/descriptions to match.
 5. IMAGE PROMPTS: 10-12 in strict chronological order; ONE photorealistic medium; ONE repeated color
    palette; EXACTLY ONE camera framing per prompt (never "medium shot, close-up of"); write the lens,
    years and model numbers as digits ("50mm", "1942", "B-25"); period-accurate; frame 1 spoiler-free
    and must NOT show the episode's key subject/object.
-6. NUMBERING: the NARRATION spells numbers/dates as words; the title/descriptions use digits.
+6. NUMBERING: the NARRATION spells numbers/dates as words; the title/descriptions use digits. In the
+   narration pronounce years naturally ("1708" -> "seventeen oh-eight", "1942" -> "nineteen
+   forty-two"), never "seventeen hundred and eight".
 7. SUBTITLE HIGHLIGHTS: each must be an EXACT substring of the narration; drop any that are not.
 
 Return ONLY the corrected JSON, no commentary."""
@@ -1455,9 +1489,9 @@ def write_script(genre_choice=None, persona_choice=None, custom_topic=None,
         # Double-check pass: audit the draft against the hard rules and auto-correct.
         data = _verify_script(data, api_key, model)
 
-    hook = _clean_narration(data.get("hook_line", ""))
-    body = _clean_narration(data.get("body", ""))
-    tail = _clean_narration(data.get("loop_tail", ""))
+    hook = _fix_spoken_years(_clean_narration(data.get("hook_line", "")))
+    body = _fix_spoken_years(_clean_narration(data.get("body", "")))
+    tail = _fix_spoken_years(_clean_narration(data.get("loop_tail", "")))
     # Safety net: if the model pasted the opening line into the tail, remove it so the
     # narrator reads the hook only once (the video loop handles the repeat).
     tail = _drop_repeated_hook(tail, hook)
@@ -1468,7 +1502,7 @@ def write_script(genre_choice=None, persona_choice=None, custom_topic=None,
     voiceover = " ".join(x for x in (hook, body, tail) if x).strip()
 
     prompts = [p for p in (data.get("image_prompts") or []) if p]
-    highlights = [h for h in (data.get("subtitle_highlights") or []) if h]
+    highlights = [_fix_spoken_years(h) for h in (data.get("subtitle_highlights") or []) if h]
 
     return _polish_package({
         "topic": data.get("topic", custom_topic or genre),
