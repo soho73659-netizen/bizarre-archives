@@ -1135,6 +1135,10 @@ IMAGE PROMPTS (for an AI text-to-image model, vertical framing):
 - Frame 1 (the 0:00-0:03 hook shot) must show only a mysterious clue/tension and must NEVER reveal
   the climax, the twist, the answer, or the episode's key subject/object (in a bat episode, frame 1
   shows no bat - use a crate, folder, or empty scene instead).
+- Depict ONLY people, objects and moments that the narration actually mentions - and never contradict
+  it. Do NOT invent props: if the story says the man carried NO identification, never show a wallet;
+  if his clothing tags were cut out and never found, do not show a tag. Every object in every frame
+  must be something the narration supports.
 - Front-load: subject + ONE camera framing (close-up / wide / macro / dutch angle) + historical era.
 - Single clear light source, rich contrast, subtle film grain.
 - In image prompts ALWAYS write the lens as DIGITS glued to "mm": "35mm", "50mm", "85mm" - NEVER
@@ -1165,6 +1169,10 @@ COMMON MISTAKES TO AVOID (wrong -> right):
 - Impossible actor: "divers uncovered the wreck" at two thousand feet -> "a robotic submersible
   located the wreck".
 - Spoken year: "seventeen hundred and eight" -> "seventeen oh-eight".
+- Doubled loop bridge: "began when... began when..." -> say the bridge ONCE, only in loop_tail.
+- Invented prop: a wallet on the sand when the story says the man had NO identification -> show an
+  empty pocket, or only the objects the narration actually mentions.
+- Thin description: a one-line YouTube description -> 2-3 sentences + a Subscribe CTA line + hashtags.
 - Endings: stopping on the accident -> add the real resolution ("...and the project was canceled in
   nineteen forty-four before it was ever used").
 - Title length: a title over 100 characters -> shorten it (including the emojis and hashtags).
@@ -1204,8 +1212,8 @@ Return a JSON object with EXACTLY these keys:
 {{
   "topic": "the specific true subject, e.g. '1856 US Army Camel Corps'",
   "title": "YouTube Shorts title, 60-95 characters TOTAL including emojis and hashtags (HARD LIMIT: never 100 or more), a spoiler-FREE teaser in the first 45 chars (NEVER reveal the payoff/twist in the title), then 1-2 fitting emojis and a hashtag",
-  "description": "2-3 punchy sentences of historical context (no spoilers) + a Subscribe CTA line + hashtags",
-  "facebook_description": "4 short lines separated by \\n: (1) scroll-stopping hook w/ emojis (2) engagement question (3) follow CTA (4) focused hashtags",
+  "description": "REQUIRED: 2-3 full, punchy sentences of historical context (no spoilers), THEN a Subscribe CTA line, THEN hashtags. Never just one short sentence",
+  "facebook_description": "REQUIRED: 4 short lines separated by \\n: (1) scroll-stopping hook w/ emojis (2) engagement question (3) follow CTA (4) focused hashtags. Never a one-liner",
   "tags": "full comma-separated tag block (#shorts, #history, #bizarrehistory, ... 15 tags)",
   "voice_direction": "one sentence describing tone/speed/delivery for THIS episode's narrator",
   "hook_line": "spoiler-free 0:00-0:03 hook sentence",
@@ -1292,6 +1300,45 @@ def _clean_loop_tail(tail: str) -> str:
         cand = t[:subs[-1].start()].strip(" ,;:-\u2013")
         if len(cand.split()) >= 4 and not _DANGLE_END.search(cand):
             return cand
+    return t
+
+
+def _norm_words(s: str):
+    return [re.sub(r"[^\w]", "", w).lower() for w in re.sub(r"\s+", " ", s or "").strip().split()]
+
+
+def _strip_trailing_phrase(text: str, phrase: str) -> str:
+    """If `phrase` (>=4 words) is already sitting at the END of `text`, cut it.
+
+    Stops the loop bridge being spoken twice when the model ends the body with it
+    AND also returns it as the separate loop_tail (e.g. '...began when... began when...')."""
+    if not text or not phrase:
+        return text
+    tw, pw = _norm_words(text), _norm_words(phrase)
+    if len(pw) < 4 or len(tw) < len(pw):
+        return text
+    if tw[-len(pw):] == pw:
+        raw = re.sub(r"\s+", " ", text).strip().split()
+        return " ".join(raw[:-len(pw)]).strip()
+    return text
+
+
+def _collapse_adjacent_repeat(text: str) -> str:
+    """Collapse any immediately-doubled phrase at the END of the narration.
+
+    Safety net for the model repeating its closing line back-to-back (the narrator
+    would read it twice). Keeps a single copy; only touches a long (>=3 word) repeat."""
+    t = re.sub(r"\s+", " ", text or "").strip()
+    changed = True
+    while changed:
+        changed = False
+        w = t.split()
+        n = len(w)
+        for k in range(min(15, n // 2), 2, -1):
+            if _norm_words(" ".join(w[-k:])) == _norm_words(" ".join(w[-2 * k:-k])):
+                t = " ".join(w[:-k]).strip()
+                changed = True
+                break
     return t
 
 
@@ -1446,11 +1493,15 @@ RULES TO ENFORCE
    resolution (e.g. whether the project was canceled, abandoned or used, and the year) before the
    loop_tail; the loop_tail must be a short (~4-12 word) COMPLETE lead-in that starts with a CAPITAL
    letter, matches the story's tone, and does NOT use scary words (nightmare/horror/terror) unless
-   the story is genuinely terrifying.
+   the story is genuinely terrifying. The loop bridge must appear EXACTLY ONCE - if it is repeated
+   (e.g. "began when... began when...") or the body also ends with it, keep only the single copy in
+   loop_tail and delete the other.
 3. TITLE & COPY: truthful and STRICTLY under 100 characters - count every character including
    spaces, emojis and hashtags; if the title is 100 characters or more, rewrite it shorter. Write
    years as DIGITS (1901); no superlatives and no sensational or unverified modifiers (secretly,
-   secret, hidden, top-secret, terrifying, horrifying) unless literally true.
+   secret, hidden, top-secret, terrifying, horrifying) unless literally true. The YouTube description
+   must be 2-3 full sentences + a Subscribe CTA line + hashtags (never a single short sentence), and
+   the Facebook description must be the 4 required lines (hook / question / follow CTA / hashtags).
 4. FACTS: never exaggerate or invent - name only the specific structures/quantities actually lost
    (say "torched a hangar and a car", never "burned down an air base"); never inflate numbers. If a
    precise figure looks invented or unverifiable (depth, dollar value, distance), replace it with a
@@ -1460,7 +1511,9 @@ RULES TO ENFORCE
 5. IMAGE PROMPTS: 10-12 in strict chronological order; ONE photorealistic medium; ONE repeated color
    palette; EXACTLY ONE camera framing per prompt (never "medium shot, close-up of"); write the lens,
    years and model numbers as digits ("50mm", "1942", "B-25"); period-accurate; frame 1 spoiler-free
-   and must NOT show the episode's key subject/object.
+   and must NOT show the episode's key subject/object. Every object and person shown must be supported
+   by the narration - invent NO props and never contradict the story (e.g. no wallet if the narration
+   says there was no identification).
 6. NUMBERING: the NARRATION spells numbers/dates as words; the title/descriptions use digits. In the
    narration pronounce years naturally ("1708" -> "seventeen oh-eight", "1942" -> "nineteen
    forty-two"), never "seventeen hundred and eight".
@@ -1523,7 +1576,12 @@ def write_script(genre_choice=None, persona_choice=None, custom_topic=None,
     # that would otherwise glue nonsense onto the opening line on replay.
     tail = _clean_loop_tail(tail)
     tail = _capitalize(tail)
+    # Safety net: if the body already ends with the loop bridge (and the model ALSO
+    # returned it as loop_tail), drop the copy in the body so it is never spoken twice.
+    body = _strip_trailing_phrase(body, tail)
     voiceover = " ".join(x for x in (hook, body, tail) if x).strip()
+    # Safety net: collapse any closing line the model repeated back-to-back.
+    voiceover = _collapse_adjacent_repeat(voiceover)
 
     prompts = [p for p in (data.get("image_prompts") or []) if p]
     highlights = [_fix_spoken_years(h) for h in (data.get("subtitle_highlights") or []) if h]
@@ -1600,8 +1658,8 @@ Return a JSON object with EXACTLY these keys:
 {{
   "topic": "the specific true subject of the narration",
   "title": "YouTube Shorts title, 60-95 characters TOTAL including emojis and hashtags (HARD LIMIT: never 100 or more), a spoiler-FREE teaser in the first 45 chars (NEVER reveal the payoff/twist), then 1-2 fitting emojis and a hashtag",
-  "description": "2-3 punchy sentences of historical context (no spoilers) + a Subscribe CTA line + hashtags",
-  "facebook_description": "4 short lines separated by \\n: (1) scroll-stopping hook w/ emojis (2) engagement question (3) follow CTA (4) focused hashtags",
+  "description": "REQUIRED: 2-3 full, punchy sentences of historical context (no spoilers), THEN a Subscribe CTA line, THEN hashtags. Never just one short sentence",
+  "facebook_description": "REQUIRED: 4 short lines separated by \\n: (1) scroll-stopping hook w/ emojis (2) engagement question (3) follow CTA (4) focused hashtags. Never a one-liner",
   "tags": "full comma-separated tag block (#shorts, #history, #bizarrehistory, ... 15 tags)",
   "voice_direction": "one sentence describing tone/speed/delivery for THIS episode's narrator",
   "voiceover_text": "the narration copied EXACTLY as provided above",
