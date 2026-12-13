@@ -1047,9 +1047,88 @@ def mux_final(silent_video, captions_ass, voice_mp3, bgm_path, sfx_events,
     return str(out)
 
 
+# ---------------------------------------------------------------- trigger timing
+MIN_CLIP = XFADE_DUR + 0.2   # every clip must comfortably outlast its crossfade
+
+
+def _trigger_times(words, triggers):
+    """Map each trigger phrase to the moment the narrator says it (seconds).
+
+    ``words`` are Edge-TTS WordBoundary entries ({"word", "start", "dur"}).
+    Returns a list aligned to ``triggers``; an entry is ``None`` when that phrase
+    cannot be found verbatim in the narration.
+    """
+    result = [None] * len(triggers or [])
+    if not words or not triggers:
+        return result
+    norms = [_norm(w["word"]) for w in words]
+    concat, spans = "", []
+    for nm in norms:
+        spans.append((len(concat), len(concat) + len(nm)))
+        concat += nm
+    for k, trig in enumerate(triggers):
+        key = _norm(trig or "")
+        if not key:
+            continue
+        idx = concat.find(key)
+        if idx == -1:
+            continue
+        end = idx + len(key)
+        for i, (s, e) in enumerate(spans):
+            if s < end and e > idx:
+                result[k] = float(words[i]["start"])
+                break
+    return result
+
+
+def _plan_durations(n, words, triggers, voice_dur, td):
+    """Build per-clip durations so each image change lands on its trigger word.
+
+    Returns ``(durs, loop_dur, total)`` - one duration per image plus the closing
+    loop-bridge clip - or ``None`` when no usable triggers are available, in which
+    case the caller falls back to an even split.
+    """
+    if n < 2 or not words:
+        return None
+    times = _trigger_times(words, triggers)
+    # anchors: image 0 shows at 0s; the loop image takes over at the end of the voice.
+    known = {0: 0.0, n: max(voice_dur, 0.1)}
+    for i in range(1, n):
+        t = times[i] if i < len(times) else None
+        if t is not None:
+            known[i] = t
+    if not any(i in known for i in range(1, n)):
+        return None
+
+    gap_min = MIN_CLIP - td          # extra length each clip needs beyond the crossfade
+    idxs = sorted(known)
+    # keep trigger times strictly ordered and spaced so every clip is long enough
+    for a, b in zip(idxs, idxs[1:]):
+        if b < n and known[b] < known[a] + gap_min * (b - a):
+            known[b] = known[a] + gap_min * (b - a)
+    if known[n] < known[idxs[-2]] + gap_min:
+        known[n] = known[idxs[-2]] + gap_min
+
+    # linear-interpolate the image indices the model did not pin down
+    cuts = [0.0] * (n + 1)
+    for k in range(n + 1):
+        if k in known:
+            cuts[k] = known[k]
+        else:
+            lo = max(j for j in idxs if j < k)
+            hi = min(j for j in idxs if j > k)
+            cuts[k] = known[lo] + (k - lo) / (hi - lo) * (known[hi] - known[lo])
+
+    durs = [cuts[1]] + [(cuts[j + 1] - cuts[j]) + td for j in range(1, n)]
+    durs = [max(d, MIN_CLIP) for d in durs]
+    dl = LOOP_BRIDGE + td            # loop image shows fully at the end of the voice
+    total = sum(durs) + dl - n * td
+    return durs, dl, total
+
+
 # ---------------------------------------------------------------- orchestrator
 def render(images, voice_mp3, words, highlights, hook_line, out_path, work_dir, log=print,
-           bgm_override=None, sfx_overrides=None):
+           bgm_override=None, sfx_overrides=None, image_triggers=None):
 
     work_dir = Path(work_dir)
     if work_dir.exists():
@@ -1062,23 +1141,31 @@ def render(images, voice_mp3, words, highlights, hook_line, out_path, work_dir, 
     shutil.copy(str(voice_mp3), str(voice_local))
 
     voice_dur = probe_duration(voice_local)
-    total = voice_dur + LOOP_BRIDGE
-    log(f"  voice {voice_dur:.1f}s -> video {total:.1f}s")
-
     n = len(images)
     td = XFADE_DUR
-    dl = max(LOOP_BRIDGE, td + 0.1)
-    dc = (total + n * td - dl) / n
-    if dc < td + 0.15:
-        dc = td + 0.15
 
-    log(f"  rendering {n} motion clips (~{dc:.1f}s each)...")
-    clips, durs = [], []
+    # Time each image cut to the narration phrase it illustrates (falls back to an
+    # even split when no usable triggers were supplied).
+    plan = _plan_durations(n, words, image_triggers, voice_dur, td)
+    if plan:
+        durs, dl, total = plan
+        log(f"  voice {voice_dur:.1f}s -> video {total:.1f}s")
+        log("  syncing image cuts to the narration's trigger words...")
+    else:
+        total = voice_dur + LOOP_BRIDGE
+        dl = max(LOOP_BRIDGE, td + 0.1)
+        dc = (total + n * td - dl) / n
+        if dc < td + 0.15:
+            dc = td + 0.15
+        durs = [dc] * n
+        log(f"  voice {voice_dur:.1f}s -> video {total:.1f}s")
+        log(f"  rendering {n} motion clips (~{dc:.1f}s each)...")
+
+    clips = []
     for i, img in enumerate(images):
         p = work_dir / f"clip_{i:02d}.mp4"
-        render_motion_clip(img, dc, i, p)
+        render_motion_clip(img, durs[i], i, p)
         clips.append(p)
-        durs.append(dc)
     loop_clip = work_dir / "clip_loop.mp4"
     render_motion_clip(images[0], dl, 0, loop_clip)
     clips.append(loop_clip)
@@ -1228,6 +1315,16 @@ IMAGE PROMPTS (for an AI text-to-image model, vertical framing):
 - PERIOD-ACCURATE details and lighting for the stated era (no anachronisms).
 - Any on-screen text must be in short quotes (1-4 words max). Do not mention aspect ratio.
 
+IMAGE TRIGGERS (one per image prompt - this is what times the video):
+- For EVERY image prompt, give the EXACT verbatim phrase from the narration that this image
+  illustrates: 3-8 CONSECUTIVE words copied character-for-character from the narration
+  (hook_line + body + loop_tail). The video cuts to that image the moment the narrator says
+  that phrase, so the phrase MUST appear verbatim in the narration and be unique there.
+- Keep them in the SAME order as image_prompts, and the phrases must move FORWARD through the
+  narration: trigger 1 is spoken near the very start, and each later trigger must come later in
+  the narration than the one before it. The moment a name, date, number, object or person is
+  mentioned, that is where its image should appear.
+
 SUBTITLE HIGHLIGHTS: list the power-words/dates/numbers/entities to color-pop on screen. Each must
 be an exact, case-matched SUBSTRING copied verbatim from the narration (e.g. "eighteen fourteen",
 "three thousand five hundred barrels", "St Giles").
@@ -1296,6 +1393,7 @@ Return a JSON object with EXACTLY these keys:
   "body": "the tight fact-dense middle narration (dates, numbers, rising stakes) that ENDS by explicitly stating the answer/twist AND the real outcome (e.g. canceled/abandoned/used + year)",
   "loop_tail": "short bridge sentence (~4-12 words) spoken AFTER the payoff, flowing back into the opening line on replay",
   "image_prompts": ["prompt 1 (hook shot, spoiler-free)", "prompt 2", "... up to 12 total"],
+  "image_triggers": ["3-8 EXACT consecutive words from the narration (copied verbatim) that prompt 1 illustrates", "same for prompt 2, spoken later in the narration", "... one per image prompt, in order and moving forward through the narration"],
   "subtitle_highlights": ["exact, case-matched substrings of the narration to color-pop"],
   "motion_notes": [{{"segment": "0:00-0:03", "motion": "image motion idea", "sfx": "sound effect idea"}}],
   "ai_disclosure": "Always start with YES, then one line naming BOTH the AI narration audio AND the AI-generated photorealistic visuals (for the YouTube 'altered/synthetic content' box)"
@@ -1548,6 +1646,15 @@ def _filter_highlights(highlights, narration: str):
 def _polish_package(out: dict) -> dict:
     """Deterministic lint pass applied to every package before it is shown/rendered."""
     out["image_prompts"] = [_fix_image_terms(p) for p in (out.get("image_prompts") or [])][:12]
+    # One trigger phrase per image prompt; keep them aligned and cleaned (they must be
+    # verbatim narration substrings, so no rewriting - just strip and pad to length).
+    trig = [str(t).strip() for t in (out.get("image_triggers") or []) if str(t).strip()]
+    n_prompts = len(out["image_prompts"])
+    if trig and n_prompts:
+        trig = (trig + [""] * n_prompts)[:n_prompts]
+    else:
+        trig = []
+    out["image_triggers"] = trig
     out["title"] = _trim_title(out.get("title", ""))
     if out.get("loop_tail"):
         out["loop_tail"] = _capitalize(out["loop_tail"])
@@ -1660,6 +1767,7 @@ def write_script(genre_choice=None, persona_choice=None, custom_topic=None,
     voiceover = _collapse_adjacent_repeat(voiceover)
 
     prompts = [p for p in (data.get("image_prompts") or []) if p]
+    triggers = [t for t in (data.get("image_triggers") or []) if t]
     highlights = [_fix_spoken_years(h) for h in (data.get("subtitle_highlights") or []) if h]
 
     return _polish_package({
@@ -1679,6 +1787,7 @@ def write_script(genre_choice=None, persona_choice=None, custom_topic=None,
         "loop_tail": tail,
         "voiceover_text": voiceover,
         "image_prompts": prompts,
+        "image_triggers": triggers,
         "subtitle_highlights": highlights,
         "motion_notes": data.get("motion_notes", []),
         "ai_disclosure": data.get("ai_disclosure", ""),
@@ -1712,6 +1821,13 @@ IMAGE PROMPTS (for an AI text-to-image model, vertical framing):
 - Single clear light source, realistic lens (35mm / 50mm / 85mm), subtle film grain.
 - PERIOD-ACCURATE details and lighting (no anachronisms). On-screen text must be in short quotes.
 
+IMAGE TRIGGERS (one per image prompt - this is what times the video):
+- For EVERY image prompt, give the EXACT verbatim phrase from the narration that this image
+  illustrates: 3-8 CONSECUTIVE words copied character-for-character from the narration. The video
+  cuts to that image the moment the narrator says that phrase, so it MUST appear verbatim in the
+  narration and be unique there. Keep them in the SAME order as image_prompts, each moving FORWARD
+  through the narration (the moment a name, date, number, object or person is mentioned).
+
 SUBTITLE HIGHLIGHTS: list the power-words/dates/numbers/entities to color-pop. Each must be an
 exact, case-matched SUBSTRING copied verbatim from the narration.
 
@@ -1740,6 +1856,7 @@ Return a JSON object with EXACTLY these keys:
   "voice_direction": "one sentence describing tone/speed/delivery for THIS episode's narrator",
   "voiceover_text": "the narration copied EXACTLY as provided above",
   "image_prompts": ["prompt 1 (hook shot, spoiler-free)", "prompt 2", "... up to 12 total"],
+  "image_triggers": ["3-8 EXACT consecutive words copied verbatim from the narration that prompt 1 illustrates", "... one per image prompt, in order, each spoken later in the narration than the previous"],
   "subtitle_highlights": ["exact, case-matched substrings of the narration to color-pop"],
   "motion_notes": [{{"segment": "0:00-0:03", "motion": "image motion idea", "sfx": "sound effect idea"}}],
   "ai_disclosure": "Always start with YES, then one line naming BOTH the AI narration audio AND the AI-generated photorealistic visuals"
@@ -1787,6 +1904,7 @@ def script_from_narration(narration_text, genre_choice=None, persona_choice=None
 
     # Never let the model rewrite the narration: always use the user's own cleaned text.
     prompts = [p for p in (data.get("image_prompts") or []) if p]
+    triggers = [t for t in (data.get("image_triggers") or []) if t]
     highlights = [h for h in (data.get("subtitle_highlights") or []) if h]
 
     return _polish_package({
@@ -1806,6 +1924,7 @@ def script_from_narration(narration_text, genre_choice=None, persona_choice=None
         "loop_tail": "",
         "voiceover_text": narration,
         "image_prompts": prompts,
+        "image_triggers": triggers,
         "subtitle_highlights": highlights,
         "motion_notes": data.get("motion_notes", []),
         "ai_disclosure": data.get("ai_disclosure", ""),
@@ -1906,6 +2025,7 @@ def run_episode(script: dict, progress=None, log=print, provided_images=None,
         log=vlog,
         bgm_override=bgm,
         sfx_overrides=sfx_overrides,
+        image_triggers=script.get("image_triggers", []),
     )
 
     tick(1.0, "Done.")

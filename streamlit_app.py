@@ -101,6 +101,7 @@ def _review_bundle(ss) -> str:
         "--- Tags ---", v("tags"),
         "--- Voiceover script (what gets narrated) ---", v("voiceover_text"),
         "--- Image prompts (one per line, in story order) ---", v("image_prompts_text"),
+        "--- Image sync phrases (one per image line — the narration words each image appears on) ---", v("image_triggers_text"),
         "--- Subtitle highlights ---", v("highlights_text"),
         "--- AI disclosure ---", v("ai_disclosure"),
         "",
@@ -210,6 +211,7 @@ if write_btn:
         st.session_state.tags = s.get("tags", "")
         st.session_state.voiceover_text = s.get("voiceover_text", "")
         st.session_state.image_prompts_text = "\n".join(s.get("image_prompts", []))
+        st.session_state.image_triggers_text = "\n".join(s.get("image_triggers", []))
         st.session_state.highlights_text = ", ".join(s.get("subtitle_highlights", []))
         st.session_state.ai_disclosure = s.get("ai_disclosure", "")
         st.success("Script ready — review below, then hit render.")
@@ -231,6 +233,16 @@ if st.session_state.script:
     st.text_input("[Step 4] Video tags", key="tags")
     st.text_area("[Step 5] Voiceover script (what the narrator reads)", key="voiceover_text", height=170)
     st.text_area("[Step 6] Image prompts (one per line)", key="image_prompts_text", height=230)
+    st.text_area(
+        "[Step 6b] Image sync phrases (one per image line — change to that image when these "
+        "words are spoken)", key="image_triggers_text", height=140,
+    )
+    st.caption(
+        "Each line should be 3-8 words copied from the voiceover above. The video cuts to that "
+        "image exactly when the narrator says them, so the picture matches what's being described "
+        "(e.g. an image appears right as a name is spoken). Leave a line blank to keep that image "
+        "on rough even timing."
+    )
     st.text_input("[Step 7] Highlighted words / dates / numbers (comma-separated)", key="highlights_text")
     st.text_input("[Step 8] AI disclosure note", key="ai_disclosure")
 
@@ -287,6 +299,7 @@ if st.session_state.script:
             "tags": st.session_state.tags,
             "voiceover_text": st.session_state.voiceover_text,
             "image_prompts": [p.strip() for p in st.session_state.image_prompts_text.splitlines() if p.strip()],
+            "image_triggers": [t.strip() for t in st.session_state.get("image_triggers_text", "").splitlines()],
             "subtitle_highlights": [h.strip() for h in st.session_state.highlights_text.split(",") if h.strip()],
             "ai_disclosure": st.session_state.ai_disclosure,
         }
