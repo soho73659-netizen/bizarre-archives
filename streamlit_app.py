@@ -5,6 +5,8 @@ Stage 1: write today's script (rotating genre + narrator voice) -> you review/ed
 Stage 2: one tap renders the final 1080x1920 video + all posting copy.
 """
 import os
+import tempfile
+from pathlib import Path
 
 import streamlit as st
 
@@ -34,6 +36,7 @@ _load_secrets()
 from engine import (  # noqa: E402
     GEMINI_API_KEY, GENRES, PERSONAS, VOICES, recent, record,
     write_script, run_episode, script_from_narration, BACKEND as IMAGE_BACKEND,
+    probe_backend,
 )
 
 GENRE_OPTS = ["Auto (rotate)"] + [g["name"] for g in GENRES]
@@ -132,6 +135,13 @@ with st.sidebar:
                 st.write(f"**{e.get('genre', '?')}** — {e.get('topic', '?')} _({e.get('persona', '?')})_")
         else:
             st.write("_No episodes yet._")
+    st.divider()
+    with st.expander("🧪 Test image engine"):
+        st.caption(f"Active engine: {_IMAGE_ENGINE_LABELS.get(IMAGE_BACKEND, IMAGE_BACKEND)}")
+        if st.button("Run a quick image test"):
+            with st.spinner("Testing the image engine…"):
+                ok, detail = probe_backend()
+            (st.success if ok else st.error)(detail)
 
 api_key = (key_in or "").strip() or GEMINI_API_KEY
 
@@ -215,6 +225,17 @@ if st.session_state.script:
     st.caption("Tip: tap the copy icon in the top-right corner of the box above to copy everything at once.")
 
     st.divider()
+    with st.expander("🖼️ Use your own images (e.g. Leonardo AI)", expanded=False):
+        st.caption(
+            "Generate the stills yourself (Leonardo AI, Midjourney, etc.), then upload them "
+            "here and the app will skip AI image generation. Name them `01.jpg`, `02.jpg` … in "
+            "story order so they play in the right sequence (2 or more)."
+        )
+        uploaded_images = st.file_uploader(
+            "Upload images (optional)",
+            type=["jpg", "jpeg", "png", "webp"],
+            accept_multiple_files=True,
+        )
     render_btn = st.button("② Render video (one tap)", type="primary")
 
     if render_btn:
@@ -235,8 +256,16 @@ if st.session_state.script:
             if isinstance(st.session_state.script, dict) and k in st.session_state.script:
                 script[k] = st.session_state.script[k]
 
-        if not script["voiceover_text"] or not script["image_prompts"]:
-            st.error("Need both a voiceover script and at least one image prompt.")
+        manual_images = []
+        if uploaded_images:
+            tmp = Path(tempfile.mkdtemp(prefix="manual_imgs_"))
+            for j, f in enumerate(sorted(uploaded_images, key=lambda u: u.name.lower()), 1):
+                dest = tmp / f"{j:02d}{Path(f.name).suffix.lower()}"
+                dest.write_bytes(f.getbuffer())
+                manual_images.append(str(dest))
+
+        if not script["voiceover_text"] or (not script["image_prompts"] and not manual_images):
+            st.error("Need a voiceover script, plus either image prompts or uploaded images.")
         else:
             bar = st.progress(0.0, text="Starting…")
             logs = []
@@ -249,7 +278,9 @@ if st.session_state.script:
 
             try:
                 with st.spinner("Rendering… this can take a few minutes (images + voice + video)."):
-                    video_path, meta = run_episode(script, progress=prog, log=log)
+                    video_path, meta = run_episode(
+                        script, progress=prog, log=log, provided_images=manual_images
+                    )
             except Exception as exc:  # noqa: BLE001
                 st.error(f"Render failed: {exc}")
                 with st.expander("Render log"):

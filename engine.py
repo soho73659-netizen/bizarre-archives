@@ -449,7 +449,9 @@ def _gen_cloudflare(prompt, seed, timeout):
     url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT}/ai/run/{CF_MODEL}"
     headers = {"Authorization": f"Bearer {CF_TOKEN}"}
     if "flux" in CF_MODEL:
-        payload = {"prompt": prompt, "seed": seed, "steps": CF_STEPS or 4}
+        # flux-1-schnell only accepts {prompt, steps}; sending "seed" makes the API
+        # reject the call with HTTP 400 "Additional or unevaluated properties '/seed'".
+        payload = {"prompt": prompt, "steps": CF_STEPS or 4}
     else:  # SDXL family: native portrait + configurable steps
         payload = {"prompt": prompt, "seed": seed,
                    "width": 768, "height": 1344, "num_steps": CF_STEPS or 20}
@@ -521,6 +523,24 @@ def generate_image(prompt: str, out_path, seed=None, model="flux",
                     break                          # bad credentials: jump to the fallback backend
                 time.sleep(2 + attempt * 3)
     raise RuntimeError(f"Image failed for '{prompt[:60]}...': {last_err}")
+
+
+def probe_backend(timeout=60):
+    """Try the ACTIVE primary backend once with a tiny prompt, so a bad key/config can be
+    caught in seconds instead of after a full render. Returns (ok: bool, detail: str)."""
+    prompt = "Photorealistic close-up of a vintage brass pocket watch on weathered wood, 50mm"
+    try:
+        if BACKEND == "cloudflare":
+            content, wait = _gen_cloudflare(prompt, 1, timeout)
+        elif BACKEND == "huggingface":
+            content, wait = _gen_huggingface(prompt, 1, timeout), None
+        else:
+            content, wait = _gen_pollinations(prompt, 1, "flux", timeout)
+        if content:
+            return True, f"{BACKEND} is working ({len(content):,} bytes returned)."
+        return False, f"{BACKEND} returned no image (likely rate-limited; retry in ~{wait}s)."
+    except Exception as e:  # noqa: BLE001
+        return False, f"{BACKEND} failed: {e}"
 
 
 def generate_all(prompts, out_dir, model="flux", max_workers=1, log=print) -> list:
@@ -1768,8 +1788,12 @@ def make_metadata_block(script: dict) -> str:
 """
 
 
-def run_episode(script: dict, progress=None, log=print):
-    """Render the full episode. Returns (video_path, metadata_text)."""
+def run_episode(script: dict, progress=None, log=print, provided_images=None):
+    """Render the full episode. Returns (video_path, metadata_text).
+
+    If ``provided_images`` is a non-empty list of image paths, those are used as-is
+    (e.g. images you generated yourself on Leonardo AI) and AI generation is skipped.
+    """
     def tick(frac, desc):
         if progress:
             try:
@@ -1786,11 +1810,16 @@ def run_episode(script: dict, progress=None, log=print):
     work_dir = WORK_DIR / f"episode_{stamp}"
 
     prompts = script.get("image_prompts", [])
-    if not prompts:
+    provided_images = [str(p) for p in (provided_images or []) if p]
+    if not provided_images and not prompts:
         raise ValueError("No image prompts found in the script.")
 
-    tick(0.05, f"Generating {len(prompts)} AI images ({BACKEND})...")
-    img_paths = generate_all(prompts, out_dir / "images", log=log)
+    if provided_images:
+        tick(0.05, f"Using {len(provided_images)} uploaded image(s) (skipping AI generation)...")
+        img_paths = provided_images
+    else:
+        tick(0.05, f"Generating {len(prompts)} AI images ({BACKEND})...")
+        img_paths = generate_all(prompts, out_dir / "images", log=log)
 
     tick(0.45, "Generating voiceover (Edge-TTS)...")
     voice_mp3 = out_dir / "voice.mp3"
