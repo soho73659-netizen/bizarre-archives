@@ -753,20 +753,27 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
     lines = []
     for chunk in _chunk_words(words):
-        start = chunk[0]["start"]
-        end = chunk[-1]["start"] + chunk[-1]["dur"]
-        if end - start < 0.05:
-            end = start + 0.05
         flags = _mark_highlights(chunk, highlight_keys)
-        pieces = []
-        for w, hl in zip(chunk, flags):
-            txt = w["word"].replace("\\", "").replace("{", "").replace("}", "")
-            if hl:
-                pieces.append(f"{{\\c{HIGHLIGHT_COLOR}}}{txt}{{\\c{BASE_COLOR}}}")
-            else:
-                pieces.append(txt)
-        text = " ".join(pieces)
-        lines.append(f"Dialogue: 0,{_fmt(start)},{_fmt(end)},Base,,0,0,0,,{text}")
+        # Word-pop ("karaoke") style: keep the whole card on screen but emit one event
+        # per word so the word being spoken pops to the highlight colour and grows a
+        # little - far more engaging than a static card. Every word of the card is drawn
+        # in each event, with the active one styled.
+        for i, w in enumerate(chunk):
+            start = w["start"]
+            end = chunk[i + 1]["start"] if i + 1 < len(chunk) else w["start"] + w["dur"]
+            if end - start < 0.04:
+                end = start + 0.04
+            pieces = []
+            for j, (ww, hl) in enumerate(zip(chunk, flags)):
+                txt = ww["word"].replace("\\", "").replace("{", "").replace("}", "")
+                if j == i:                      # the word being spoken right now
+                    pieces.append(f"{{\\c{HIGHLIGHT_COLOR}\\fscx115\\fscy115}}{txt}{{\\r}}")
+                elif hl:
+                    pieces.append(f"{{\\c{HIGHLIGHT_COLOR}}}{txt}{{\\c{BASE_COLOR}}}")
+                else:
+                    pieces.append(txt)
+            text = " ".join(pieces)
+            lines.append(f"Dialogue: 0,{_fmt(start)},{_fmt(end)},Base,,0,0,0,,{text}")
 
     Path(out_path).write_text(header + "\n".join(lines) + "\n", encoding="utf-8")
     return out_path
@@ -872,9 +879,10 @@ Produces a 1080x1920 MP4 from:
 """
 
 
-TRANSITIONS = ["fade", "slideleft", "slideright", "smoothleft", "smoothright",
-               "circleopen", "circleclose", "wipeleft", "dissolve", "radial",
-               "vertopen", "hlslice", "pixelize", "smoothup", "smoothdown"]
+# A small, tasteful set of cross-transitions only. Randomly mixing in wipes, circles
+# and pixelize reads as amateur/"slideshow"; consistent fades and soft slides look like
+# one continuous film.
+TRANSITIONS = ["fade", "dissolve", "smoothleft", "smoothright"]
 
 
 def _run(cmd, cwd=None):
@@ -1011,15 +1019,25 @@ def mux_final(silent_video, captions_ass, voice_mp3, bgm_path, sfx_events,
         cmd += ["-i", name]
         sfx_names.append(name)
 
-    aparts = [
-        f"[1:a]aresample={AUDIO_SR},volume={VOICE_VOLUME},"
-        f"aformat=sample_fmts=fltp:channel_layouts=stereo[voice]",
-    ]
-    mix_labels = "[voice]"
+    # ---- audio: compress the voice so it sounds full, then duck the music under it,
+    #      and finally normalise the whole mix to YouTube's loudness target (-14 LUFS).
+    voice_chain = (f"[1:a]aresample={AUDIO_SR},volume={VOICE_VOLUME},"
+                   f"acompressor=threshold=-18dB:ratio=3:attack=15:release=220:makeup=2,"
+                   f"aformat=sample_fmts=fltp:channel_layouts=stereo")
+    aparts = []
+    if bgm_path:
+        # Split the voice: one copy for the mix, one as the key that ducks the music.
+        aparts.append(voice_chain + ",asplit=2[vmain][vkey]")
+    else:
+        aparts.append(voice_chain + "[vmain]")
+    mix_labels = "[vmain]"
     if bgm_path:
         aparts.append(
             f"[2:a]aresample={AUDIO_SR},atrim=0:{total:.3f},volume={BGM_VOLUME},"
-            f"aformat=sample_fmts=fltp:channel_layouts=stereo,afade=t=in:st=0:d=0.5[bgm]")
+            f"aformat=sample_fmts=fltp:channel_layouts=stereo,afade=t=in:st=0:d=0.5[bgmraw]")
+        # Lower the music whenever the narrator speaks, so words are always clear.
+        aparts.append("[bgmraw][vkey]sidechaincompress=threshold=0.03:ratio=8:"
+                      "attack=8:release=350:makeup=1[bgm]")
         mix_labels += "[bgm]"
     base_idx = 3 if bgm_path else 2
     for k, (_sfx_file, at) in enumerate(sfx_events):
@@ -1030,16 +1048,23 @@ def mux_final(silent_video, captions_ass, voice_mp3, bgm_path, sfx_events,
             f"aformat=sample_fmts=fltp:channel_layouts=stereo[s{k}]")
         mix_labels += f"[s{k}]"
     n_mix = 1 + (1 if bgm_path else 0) + len(sfx_events)
-    aparts.append(f"{mix_labels}amix=inputs={n_mix}:duration=longest:normalize=0[aout]")
+    aparts.append(f"{mix_labels}amix=inputs={n_mix}:duration=longest:normalize=0[mixed]")
+    aparts.append(f"[mixed]loudnorm=I=-14:TP=-1.5:LRA=11,aresample={AUDIO_SR}[aout]")
 
-    vparts = [f"[0:v]subtitles=filename='{Path(captions_ass).name}':"
-              f"fontsdir='{fonts_dir}'[v]"]
+    # ---- picture: one unified cinematic grade + subtle film grain + vignette, then the
+    #      captions on top (so the text stays crisp and ungraded).
+    vparts = [
+        "[0:v]eq=contrast=1.06:saturation=1.07:brightness=-0.015,"
+        "noise=alls=5:allf=t,"
+        "vignette=angle=PI/5,"
+        f"subtitles=filename='{Path(captions_ass).name}':fontsdir='{fonts_dir}'[v]"
+    ]
 
     out = Path(out)
     tmp_name = out.name
     cmd += ["-filter_complex", ";".join(vparts + aparts),
             "-map", "[v]", "-map", "[aout]",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+            "-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
             "-t", f"{total:.3f}", tmp_name]
     _run(cmd, cwd=work_dir)

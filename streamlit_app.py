@@ -271,6 +271,17 @@ if st.session_state.script:
             "here and the app will skip AI image generation. Name them `01.jpg`, `02.jpg` … in "
             "story order so they play in the right sequence (2 or more)."
         )
+        leo_prompts = "\n\n".join(
+            p.strip() for p in st.session_state.get("image_prompts_text", "").splitlines() if p.strip()
+        )
+        st.download_button(
+            "⬇️ Export image prompts (paste into Leonardo AI)",
+            leo_prompts or "(no prompts yet — generate a script first)",
+            file_name="leonardo-image-prompts.txt",
+            mime="text/plain",
+            help="Free route to the best stills: generate these in Leonardo AI (free daily "
+                 "credits), then upload the results above.",
+        )
         uploaded_images = st.file_uploader(
             "Upload images (optional)",
             type=["jpg", "jpeg", "png", "webp"],
