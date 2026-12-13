@@ -50,6 +50,22 @@ _IMAGE_ENGINE_LABELS = {
     "huggingface": "Hugging Face",
 }
 
+# Map an uploaded SFX file to one of the four roles the video uses, by keyword in its name.
+_SFX_ROLE_KEYS = {
+    "whoosh": ["whoosh", "swoosh", "swish", "transition", "sweep"],
+    "thud": ["thud", "impact", "boom", "hit", "punch", "sting"],
+    "riser": ["riser", "rise", "uptick", "buildup", "swell"],
+    "paper": ["paper", "page", "rustle", "crumple"],
+}
+
+
+def _sfx_slot(filename: str):
+    n = (filename or "").lower()
+    for slot, keys in _SFX_ROLE_KEYS.items():
+        if any(k in n for k in keys):
+            return slot
+    return None
+
 _REVIEW_INSTRUCTIONS = """You are reviewing a short-form, vertical (9:16) historical micro-documentary
 script for the channel "Bizarre Archives" (30-45 seconds, US/Western audience).
 Give SPECIFIC, prioritized, actionable fixes.
@@ -242,6 +258,22 @@ if st.session_state.script:
             type=["jpg", "jpeg", "png", "webp"],
             accept_multiple_files=True,
         )
+    with st.expander("🎵 Music & SFX (use your own stock tracks)", expanded=False):
+        st.caption(
+            "Download royalty-free audio from any free library (YouTube Audio Library, Pixabay, "
+            "Mixkit…) and upload it here. Leave empty to use the built-in music and sound effects."
+        )
+        bgm_file = st.file_uploader(
+            "Background music — one track (optional)",
+            type=["mp3", "wav", "ogg", "m4a", "aac", "flac"],
+            accept_multiple_files=False,
+        )
+        sfx_files = st.file_uploader(
+            "Sound effects — optional. Name each with its role: `whoosh`, `thud`, `riser` or "
+            "`paper` (e.g. `whoosh.mp3`). Unmatched files are ignored.",
+            type=["mp3", "wav", "ogg", "m4a", "aac", "flac"],
+            accept_multiple_files=True,
+        )
     render_btn = st.button("② Render video (one tap)", type="primary")
 
     if render_btn:
@@ -270,6 +302,22 @@ if st.session_state.script:
                 dest.write_bytes(f.getbuffer())
                 manual_images.append(str(dest))
 
+        bgm_path = None
+        if bgm_file is not None:
+            btmp = Path(tempfile.mkdtemp(prefix="bgm_"))
+            bgm_path = str(btmp / ("bgm" + Path(bgm_file.name).suffix.lower()))
+            Path(bgm_path).write_bytes(bgm_file.getbuffer())
+
+        sfx_overrides = {}
+        if sfx_files:
+            stmp = Path(tempfile.mkdtemp(prefix="sfx_"))
+            for f in sfx_files:
+                slot = _sfx_slot(f.name)
+                if slot and slot not in sfx_overrides:
+                    dest = stmp / f"{slot}{Path(f.name).suffix.lower()}"
+                    dest.write_bytes(f.getbuffer())
+                    sfx_overrides[slot] = str(dest)
+
         if not script["voiceover_text"] or (not script["image_prompts"] and not manual_images):
             st.error("Need a voiceover script, plus either image prompts or uploaded images.")
         else:
@@ -285,7 +333,8 @@ if st.session_state.script:
             try:
                 with st.spinner("Rendering… this can take a few minutes (images + voice + video)."):
                     video_path, meta = run_episode(
-                        script, progress=prog, log=log, provided_images=manual_images
+                        script, progress=prog, log=log, provided_images=manual_images,
+                        bgm=bgm_path, sfx_overrides=sfx_overrides,
                     )
             except Exception as exc:  # noqa: BLE001
                 st.error(f"Render failed: {exc}")

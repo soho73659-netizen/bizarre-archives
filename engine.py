@@ -661,6 +661,10 @@ def synthesize(text: str, voice: str, out_mp3, rate="+0%", pitch="+0Hz", volume=
 _ALNUM = re.compile(r"[^a-z0-9]+")
 MAX_CHARS = 24          # keep caption cards narrow so nothing clips off-screen
 FONT_SIZE = 80
+# Distance (px) from the BOTTOM of the 1080x1920 frame to the caption block. Larger = higher.
+# 480 puts captions in the lower-third safe zone, clearly below the vertical middle and above
+# the YouTube Shorts / Reels bottom UI (channel name + buttons).
+CAPTION_MARGIN_V = 480
 
 
 def _norm(s: str) -> str:
@@ -741,7 +745,7 @@ YCbCr Matrix: TV.709
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Base,{CAPTION_FONT},{FONT_SIZE},{BASE_COLOR},&H000000FF,&H00101010,&H78000000,-1,0,0,0,100,100,0,0,1,6,3,2,110,110,640,1
+Style: Base,{CAPTION_FONT},{FONT_SIZE},{BASE_COLOR},&H000000FF,&H00101010,&H78000000,-1,0,0,0,100,100,0,0,1,6,3,2,110,110,{CAPTION_MARGIN_V},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -833,7 +837,12 @@ def ensure_assets() -> None:
     _make_bed(BGM_DIR / "_default_bed.wav")
 
 
-def pick_bgm() -> str:
+def pick_bgm(path=None) -> str:
+    """Return the BGM file to use. `path` (e.g. a user-uploaded stock track) wins if valid,
+    otherwise rotate randomly through whatever real tracks live in assets/bgm/, else the
+    generated default bed."""
+    if path and Path(path).exists():
+        return str(path)
     ensure_assets()
     files = [p for p in BGM_DIR.glob("*.wav")] + [p for p in BGM_DIR.glob("*.mp3")]
     files = [p for p in files if p.stat().st_size > 10000]
@@ -842,7 +851,11 @@ def pick_bgm() -> str:
     return str(random.choice(files))
 
 
-def sfx_path(name: str) -> str:
+def sfx_path(name: str, overrides=None) -> str:
+    """Return the file for an SFX slot ("whoosh"/"thud"/"riser"/"paper").
+    `overrides` maps slot -> file path (user-uploaded stock SFX); it wins if valid."""
+    if overrides and overrides.get(name) and Path(overrides[name]).exists():
+        return str(overrides[name])
     p = SFX_DIR / f"{name}.wav"
     return str(p) if p.exists() else ""
 
@@ -1035,7 +1048,8 @@ def mux_final(silent_video, captions_ass, voice_mp3, bgm_path, sfx_events,
 
 
 # ---------------------------------------------------------------- orchestrator
-def render(images, voice_mp3, words, highlights, hook_line, out_path, work_dir, log=print):
+def render(images, voice_mp3, words, highlights, hook_line, out_path, work_dir, log=print,
+           bgm_override=None, sfx_overrides=None):
 
     work_dir = Path(work_dir)
     if work_dir.exists():
@@ -1090,11 +1104,11 @@ def render(images, voice_mp3, words, highlights, hook_line, out_path, work_dir, 
              ("whoosh", max(0.4, total - 0.6))]
     events = []
     for name, at in beats:
-        p = sfx_path(name)
+        p = sfx_path(name, sfx_overrides)
         if p:
             events.append((p, at))
 
-    bgm = pick_bgm()
+    bgm = pick_bgm(bgm_override)
 
     log("  mixing audio + burning captions...")
     fonts_dir = FONTS_DIR
@@ -1830,11 +1844,15 @@ def make_metadata_block(script: dict) -> str:
 """
 
 
-def run_episode(script: dict, progress=None, log=print, provided_images=None):
+def run_episode(script: dict, progress=None, log=print, provided_images=None,
+                bgm=None, sfx_overrides=None):
     """Render the full episode. Returns (video_path, metadata_text).
 
     If ``provided_images`` is a non-empty list of image paths, those are used as-is
     (e.g. images you generated yourself on Leonardo AI) and AI generation is skipped.
+    ``bgm`` is an optional path to a stock music track to use instead of the rotation.
+    ``sfx_overrides`` optionally maps slots ("whoosh"/"thud"/"riser"/"paper") to your
+    own stock SFX files.
     """
     def tick(frac, desc):
         if progress:
@@ -1886,6 +1904,8 @@ def run_episode(script: dict, progress=None, log=print, provided_images=None):
         out_path=str(final_mp4),
         work_dir=str(work_dir),
         log=vlog,
+        bgm_override=bgm,
+        sfx_overrides=sfx_overrides,
     )
 
     tick(1.0, "Done.")
