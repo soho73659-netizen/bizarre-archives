@@ -60,8 +60,8 @@ MAX_SECONDS = 45
 
 # ---------------------------------------------------------------- audio levels (linear gain)
 VOICE_VOLUME = 1.0
-BGM_VOLUME = 0.15        # music sits well under the voice
-SFX_VOLUME = 0.22
+BGM_VOLUME = 0.28        # music clearly audible but still under the voice
+SFX_VOLUME = 0.30
 AUDIO_SR = 48000
 
 # ---------------------------------------------------------------- captions
@@ -605,12 +605,33 @@ async def _synth(text, voice, rate, pitch, volume, out_mp3):
     return words
 
 
-def synthesize(text: str, voice: str, out_mp3, rate="+0%", pitch="+0Hz", volume="+0%"):
-    """Blocking wrapper. Returns (mp3_path, words)."""
+def _rate_pct(rate) -> int:
+    """Parse an Edge-TTS rate like '+0%' / '-10%' into an int number of percent."""
+    try:
+        return int(str(rate).strip().replace("%", "").replace("+", "") or 0)
+    except ValueError:
+        return 0
+
+
+def synthesize(text: str, voice: str, out_mp3, rate="+0%", pitch="+0Hz", volume="+0%",
+               max_seconds=None):
+    """Blocking wrapper. Returns (mp3_path, words).
+
+    If ``max_seconds`` is given and the narration runs long, the voice is re-synthesized
+    slightly faster so the FINAL VIDEO stays under the length cap (word timings are
+    re-derived from the faster take so captions stay in sync)."""
     out_mp3 = str(out_mp3)
     words = asyncio.run(_synth(text, voice, rate, pitch, volume, out_mp3))
     if not Path(out_mp3).exists() or Path(out_mp3).stat().st_size < 1000:
         raise RuntimeError("Edge TTS produced no audio (check connectivity / voice name).")
+    if max_seconds:
+        dur = probe_duration(out_mp3)
+        if dur > max_seconds:
+            base = _rate_pct(rate)
+            want = (1 + base / 100.0) * dur / max_seconds
+            pct = min(int(round((want - 1) * 100)), base + 40)   # never speed up > +40% over base
+            if pct > base:
+                words = asyncio.run(_synth(text, voice, f"{pct:+d}%", pitch, volume, out_mp3))
     return out_mp3, words
 
 
@@ -759,34 +780,41 @@ def _make_bed(path: Path):
     if path.exists() and path.stat().st_size > 10000:
         return
     dur = 45
-    cmd = ["ffmpeg", "-y",
-           "-f", "lavfi", "-i", f"sine=f=55:d={dur}",
-           "-f", "lavfi", "-i", f"sine=f=82.41:d={dur}",
-           "-f", "lavfi", "-i", f"sine=f=110:d={dur}",
-           "-f", "lavfi", "-i", f"anoisesrc=d={dur}:c=brown:a=0.045",
-           "-filter_complex",
-           f"[0][1][2][3]amix=inputs=4:normalize=0,volume=0.6,"
-           f"tremolo=f=0.12:d=0.45,afade=t=in:st=0:d=1.5,afade=t=out:st={dur-2}:d=2[o]",
-           "-map", "[o]", "-ar", str(AUDIO_SR), str(path)]
+    # Audible ambient pad (A-minor-ish) in the range a phone speaker can actually play.
+    # The previous 55/82/110 Hz drone was mostly below what small speakers reproduce,
+    # which is why the music sounded missing. Slow tremolo + a touch of echo add movement.
+    tones = [220.0, 261.63, 329.63, 440.0]          # A3 C4 E4 A4
+    cmd = ["ffmpeg", "-y"]
+    for f in tones:
+        cmd += ["-f", "lavfi", "-i", f"sine=f={f}:d={dur}"]
+    cmd += ["-f", "lavfi", "-i", f"anoisesrc=d={dur}:c=brown:a=0.05"]
+    cmd += ["-filter_complex",
+            "[0][1][2][3][4]amix=inputs=5:normalize=0,volume=0.20,"
+            "tremolo=f=0.15:d=0.40,"
+            "aecho=0.8:0.9:400|700:0.4|0.3,"
+            f"afade=t=in:st=0:d=2,afade=t=out:st={dur - 2}:d=2[o]",
+            "-map", "[o]", "-ar", str(AUDIO_SR), str(path)]
     _run_quiet(cmd)
 
 
 def ensure_assets() -> None:
     """Create the default SFX + music bed if the folders are empty."""
     _make_sfx(SFX_DIR / "whoosh.wav",
-              "[0]highpass=f=250,lowpass=f=7000,afade=t=in:st=0:d=0.18,"
-              "afade=t=out:st=0.35:d=0.35,volume=1.3[o]",
-              ["anoisesrc=d=0.7:c=pink:a=0.7"])
+              "[0]highpass=f=200,lowpass=f=9000,volume=1.8,"
+              "afade=t=in:st=0:d=0.14,afade=t=out:st=0.40:d=0.32[o]",
+              ["anoisesrc=d=0.8:c=pink:a=0.8"])
     _make_sfx(SFX_DIR / "thud.wav",
-              "[0][1]amix=inputs=2,volume=1.2,afade=t=out:st=0.05:d=0.65[o]",
-              ["sine=f=45:d=0.7", "sine=f=90:d=0.7"])
+              "[0][1][2]amix=inputs=3:normalize=0,volume=1.2,"
+              "afade=t=out:st=0.05:d=0.5[o]",
+              ["sine=f=60:d=0.55", "sine=f=120:d=0.45", "anoisesrc=d=0.06:c=white:a=0.4"])
     _make_sfx(SFX_DIR / "riser.wav",
-              "[0]highpass=f=300,lowpass=f=9000,afade=t=in:st=0:d=1.2,volume=1.1[o]",
-              ["anoisesrc=d=1.3:c=white:a=0.5"])
+              "[0]highpass=f=350,lowpass=f=10000,volume=1.4,"
+              "afade=t=in:st=0:d=1.2,afade=t=out:st=1.25:d=0.1[o]",
+              ["anoisesrc=d=1.35:c=white:a=0.6"])
     _make_sfx(SFX_DIR / "paper.wav",
-              "[0]highpass=f=1200,lowpass=f=6000,afade=t=in:st=0:d=0.05,"
-              "afade=t=out:st=0.3:d=0.2[o]",
-              ["anoisesrc=d=0.5:c=pink:a=0.5"])
+              "[0]highpass=f=1200,lowpass=f=6500,volume=1.3,"
+              "afade=t=in:st=0:d=0.04,afade=t=out:st=0.28:d=0.22[o]",
+              ["anoisesrc=d=0.5:c=pink:a=0.6"])
     _make_bed(BGM_DIR / "_default_bed.wav")
 
 
@@ -1131,9 +1159,8 @@ HARD RULES
   and the video loop handles the repeat.
 - The narration (hook_line + body + loop_tail) is read ONCE, top to bottom - never append the
   hook again anywhere in it.
-- Total spoken narration must land within 30-45 seconds when read aloud (roughly 90-120 words).
-  This word count is only an ESTIMATE - the hard requirement is that the FINAL VIDEO stays under
-  45 seconds.
+- Total spoken narration must land within 30-45 seconds when read aloud (roughly 85-105 words).
+  Keep it TIGHT: even a slow, deliberate narrator must still land under 45 seconds.
 - Written to be SPOKEN by a TTS narrator: no stage directions, no bracketed tags, no "(pause)".
 - Narrator numbers: in the NARRATION (hook, body, tail) write all dates, years and numbers as
   WORDS, not digits (e.g. "October seventeenth, eighteen fourteen", "three thousand five hundred
@@ -1225,7 +1252,7 @@ NARRATOR PERSONA: {persona}
 RECENT EPISODES TO AVOID REPEATING (do not reuse these topics, and pick a clearly different subject):
 {recent}
 
-NARRATION LENGTH: aim for roughly 90-120 words total (the voiceover should land inside {max_s}
+NARRATION LENGTH: aim for roughly 85-105 words total (the voiceover must land inside {max_s}
 seconds). The word count is only an estimate - the FINAL VIDEO must stay within 30-45 seconds.
 
 Return a JSON object with EXACTLY these keys:
@@ -1826,6 +1853,7 @@ def run_episode(script: dict, progress=None, log=print, provided_images=None):
     _mp3, words = synthesize(
         script["voiceover_text"], script["voice"], voice_mp3,
         rate=script.get("rate", "+0%"), pitch=script.get("pitch", "+0Hz"),
+        max_seconds=MAX_SECONDS - LOOP_BRIDGE - 0.5,
     )
 
     tick(0.55, "Assembling video (motion, transitions, captions, audio)...")
