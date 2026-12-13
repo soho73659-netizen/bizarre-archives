@@ -70,6 +70,20 @@ CAPTION_CHUNK_WORDS = 3  # words per on-screen caption card
 HIGHLIGHT_COLOR = "&H0033CCFF&"   # warm gold in ASS BGR (&HAABBGGRR): #FFCC33
 BASE_COLOR = "&H00FFFFFF&"        # white
 
+# Opening hook title card + closing brand sting (drawn as ASS overlays).
+HOOK_TITLE_SIZE = 104
+END_CARD_SIZE = 46
+END_CARD_TEXT = "BIZARRE ARCHIVES"
+
+# A single locked "film recipe" appended to every generated image prompt so all
+# 10-12 stills share ONE look (lighting, palette, grain) instead of drifting into
+# different films frame-to-frame. Text/watermark are suppressed to avoid AI gibberish.
+IMAGE_STYLE_SUFFIX = (
+    "35mm documentary film still, natural available light, shallow depth of field, "
+    "muted teal-and-amber colour grade, subtle film grain, cohesive cinematic look, "
+    "no text, no watermark, no logo"
+)
+
 # ---------------------------------------------------------------- script / LLM
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
@@ -568,8 +582,10 @@ def generate_all(prompts, out_dir, model="flux", max_workers=1, log=print) -> li
 
     for i, prompt in enumerate(prompts):
         path = out_dir / f"image_{i + 1:02d}.jpg"
+        # append the locked film recipe to every prompt so all frames share one look
+        full_prompt = f"{prompt.strip().rstrip('.')}. {IMAGE_STYLE_SUFFIX}"
         try:
-            generate_image(prompt, path, model=model)
+            generate_image(full_prompt, path, model=model)
             results[i] = str(path)
             log(f"    image {i + 1}/{len(prompts)} ready")
         except Exception as e:  # noqa: BLE001
@@ -727,7 +743,24 @@ def _mark_highlights(chunk, highlight_keys):
     return flags
 
 
-def build_ass(words, highlights, out_path, duration=None) -> str:
+def _title_card(text) -> str:
+    """Shorten a topic into a punchy on-screen opening title (<= ~42 chars, upper-case)."""
+    t = re.sub(r"\s+", " ", str(text or "")).strip().rstrip(".!?")
+    if not t:
+        return ""
+    if len(t) > 42:
+        kept = ""
+        for w in t.split():
+            if kept and len(kept) + len(w) + 1 > 42:
+                break
+            kept = (kept + " " + w).strip()
+        t = kept or t[:42]
+    return t.upper()
+
+
+def build_ass(words, highlights, out_path, duration=None,
+              hook_text=None, hook_end=None, end_text=None,
+              end_start=None, end_stop=None) -> str:
     out_path = str(out_path)
     highlight_keys = []
     for h in highlights or []:
@@ -746,6 +779,8 @@ YCbCr Matrix: TV.709
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Base,{CAPTION_FONT},{FONT_SIZE},{BASE_COLOR},&H000000FF,&H00101010,&H78000000,-1,0,0,0,100,100,0,0,1,6,3,2,110,110,{CAPTION_MARGIN_V},1
+Style: Title,{CAPTION_FONT},{HOOK_TITLE_SIZE},{HIGHLIGHT_COLOR},&H000000FF,&H00101010,&H78000000,-1,0,0,0,100,100,2,0,1,8,5,8,90,90,300,1
+Style: Card,{CAPTION_FONT},{END_CARD_SIZE},{HIGHLIGHT_COLOR},&H000000FF,&H00101010,&H78000000,-1,0,0,0,100,100,4,0,1,4,2,2,90,90,130,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -774,6 +809,25 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                     pieces.append(txt)
             text = " ".join(pieces)
             lines.append(f"Dialogue: 0,{_fmt(start)},{_fmt(end)},Base,,0,0,0,,{text}")
+
+    def _esc(t):
+        return str(t or "").replace("\\", "").replace("{", "").replace("}", "").strip()
+
+    # Opening hook title (gold, top of frame) - holds while the first lines are spoken.
+    if hook_text:
+        he = float(hook_end) if hook_end is not None else 2.4
+        if he > 0.25:
+            lines.append(
+                f"Dialogue: 1,{_fmt(0.05)},{_fmt(he)},Title,,0,0,0,,"
+                f"{{\\fad(180,350)}}{_esc(hook_text)}")
+
+    # Closing brand sting (small, bottom) - fades in near the end, out before the loop.
+    if end_text and end_start is not None:
+        es = float(end_stop) if end_stop is not None else end_start + 2.0
+        if es > float(end_start) + 0.25:
+            lines.append(
+                f"Dialogue: 1,{_fmt(end_start)},{_fmt(es)},Card,,0,0,0,,"
+                f"{{\\fad(300,400)}}{_esc(end_text)}")
 
     Path(out_path).write_text(header + "\n".join(lines) + "\n", encoding="utf-8")
     return out_path
@@ -1153,7 +1207,7 @@ def _plan_durations(n, words, triggers, voice_dur, td):
 
 # ---------------------------------------------------------------- orchestrator
 def render(images, voice_mp3, words, highlights, hook_line, out_path, work_dir, log=print,
-           bgm_override=None, sfx_overrides=None, image_triggers=None):
+           bgm_override=None, sfx_overrides=None, image_triggers=None, title=""):
 
     work_dir = Path(work_dir)
     if work_dir.exists():
@@ -1200,17 +1254,23 @@ def render(images, voice_mp3, words, highlights, hook_line, out_path, work_dir, 
     silent = work_dir / "silent.mp4"
     build_silent_video(clips, durs, silent, rng)
 
-    # ---- captions
-    captions = work_dir / "captions.ass"
-    build_ass(words, highlights, captions)
-
-    # ---- SFX beats
+    # ---- SFX beats (and the on-screen duration of the opening hook title)
     hook_words = max(1, len(hook_line.split()))
     hook_end = 2.6
     if words and hook_words <= len(words):
         w = words[hook_words - 1]
         hook_end = w["start"] + w["dur"]
     reveal = total * 0.62
+
+    # ---- captions (burned in); the hook title and end-card sting ride on top of them
+    captions = work_dir / "captions.ass"
+    build_ass(words, highlights, captions,
+              hook_text=_title_card(title),
+              hook_end=hook_end,
+              end_text=END_CARD_TEXT if total > 4 else "",
+              end_start=max(0.0, total - 2.0),
+              end_stop=max(0.2, total - 0.12))
+
     beats = [("whoosh", 0.08), ("thud", max(0.3, hook_end)), ("paper", total * 0.40),
              ("riser", max(0.4, reveal - 0.8)), ("thud", reveal),
              ("whoosh", max(0.4, total - 0.6))]
@@ -2051,6 +2111,7 @@ def run_episode(script: dict, progress=None, log=print, provided_images=None,
         bgm_override=bgm,
         sfx_overrides=sfx_overrides,
         image_triggers=script.get("image_triggers", []),
+        title=script.get("topic") or script.get("title", ""),
     )
 
     tick(1.0, "Done.")
