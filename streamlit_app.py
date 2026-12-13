@@ -34,7 +34,8 @@ _load_secrets()
 
 # engine reads env vars at import time, so import only after secrets are applied
 from engine import (  # noqa: E402
-    GEMINI_API_KEY, GENRES, PERSONAS, VOICES, recent, record,
+    GEMINI_API_KEY, GENRES, PERSONAS, VOICES, record,
+    list_episodes, delete_episode,
     write_script, run_episode, script_from_narration, BACKEND as IMAGE_BACKEND,
     probe_backend,
 )
@@ -129,12 +130,17 @@ with st.sidebar:
     )
     st.divider()
     with st.expander("📚 Recent episodes (no-repeat memory)"):
-        eps = recent(12)
-        if eps:
-            for e in eps:
-                st.write(f"**{e.get('genre', '?')}** — {e.get('topic', '?')} _({e.get('persona', '?')})_")
-        else:
+        all_eps = list_episodes()
+        if not all_eps:
             st.write("_No episodes yet._")
+        else:
+            st.caption("Newest first — tap 🗑️ to forget an episode so it can be reused.")
+            for abs_idx, e in reversed(list(enumerate(all_eps))):
+                c1, c2 = st.columns([6, 1])
+                c1.write(f"**{e.get('genre', '?')}** — {e.get('topic', '?')} _({e.get('persona', '?')})_")
+                if c2.button("🗑️", key=f"del_ep_{abs_idx}", help="Delete from memory"):
+                    delete_episode(abs_idx)
+                    st.rerun()
     st.divider()
     with st.expander("🧪 Test image engine"):
         st.caption(f"Active engine: {_IMAGE_ENGINE_LABELS.get(IMAGE_BACKEND, IMAGE_BACKEND)}")

@@ -328,6 +328,21 @@ def record(topic: str, genre: str, persona: str) -> None:
     _save(data)
 
 
+def list_episodes() -> list:
+    """Every recorded episode, oldest first."""
+    return _load().get("episodes", [])
+
+
+def delete_episode(index: int) -> None:
+    """Delete one episode (by its position in the full list) from the no-repeat memory."""
+    data = _load()
+    eps = data.get("episodes", [])
+    if 0 <= index < len(eps):
+        eps.pop(index)
+        data["episodes"] = eps
+        _save(data)
+
+
 """
 Image generation - pluggable, free, vertical.
 
