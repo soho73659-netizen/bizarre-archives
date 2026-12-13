@@ -957,27 +957,35 @@ def probe_duration(path) -> float:
 
 
 # ---------------------------------------------------------------- motion clip
-def render_motion_clip(img, dur, idx, out):
+def render_motion_clip(img, dur, idx, out, opener=False):
     frames = max(2, round(dur * FPS))
     # oversample 1.5x is plenty of headroom for the 1.30x max zoom while using far
     # less memory than a 2x (4K) intermediate - keeps the encode light on 1 GB hosts.
     W2, H2 = VIDEO_W * 3 // 2, VIDEO_H * 3 // 2
     cx = "iw/2-(iw/zoom/2)"
     cy = "ih/2-(ih/zoom/2)"
-    effect = idx % 6
-    denom = max(frames - 1, 1)
-    if effect == 0:      # slow zoom in
-        z, x, y = f"1.0+0.30*(on/{frames})", cx, cy
-    elif effect == 1:    # slow zoom out
-        z, x, y = f"1.30-0.30*(on/{frames})", cx, cy
-    elif effect == 2:    # pan right
-        z, x, y = "1.18", f"(iw-iw/zoom)*(on/{denom})", cy
-    elif effect == 3:    # pan left
-        z, x, y = "1.18", f"(iw-iw/zoom)*(1-on/{denom})", cy
-    elif effect == 4:    # tilt up
-        z, x, y = "1.18", cx, f"(ih-ih/zoom)*(1-on/{denom})"
-    else:                # tilt down
-        z, x, y = "1.18", cx, f"(ih-ih/zoom)*(on/{denom})"
+    if opener:
+        # "Pattern interrupt": snap from a tighter crop back to normal in the first
+        # ~0.4s, then settle into a slow push-in - grabs the eye in the first beat.
+        pf = min(12, max(3, frames // 5))
+        z = (f"if(lt(on,{pf}),1.32-0.32*(on/{pf}),"
+             f"1.0+0.30*((on-{pf})/{max(frames - pf, 1)}))")
+        x, y = cx, cy
+    else:
+        effect = idx % 6
+        denom = max(frames - 1, 1)
+        if effect == 0:      # slow zoom in
+            z, x, y = f"1.0+0.30*(on/{frames})", cx, cy
+        elif effect == 1:    # slow zoom out
+            z, x, y = f"1.30-0.30*(on/{frames})", cx, cy
+        elif effect == 2:    # pan right
+            z, x, y = "1.18", f"(iw-iw/zoom)*(on/{denom})", cy
+        elif effect == 3:    # pan left
+            z, x, y = "1.18", f"(iw-iw/zoom)*(1-on/{denom})", cy
+        elif effect == 4:    # tilt up
+            z, x, y = "1.18", cx, f"(ih-ih/zoom)*(1-on/{denom})"
+        else:                # tilt down
+            z, x, y = "1.18", cx, f"(ih-ih/zoom)*(on/{denom})"
 
     vf = (f"scale={W2}:{H2}:force_original_aspect_ratio=increase:flags=lanczos,"
           f"crop={W2}:{H2},"
@@ -1103,7 +1111,13 @@ def mux_final(silent_video, captions_ass, voice_mp3, bgm_path, sfx_events,
         mix_labels += f"[s{k}]"
     n_mix = 1 + (1 if bgm_path else 0) + len(sfx_events)
     aparts.append(f"{mix_labels}amix=inputs={n_mix}:duration=longest:normalize=0[mixed]")
-    aparts.append(f"[mixed]loudnorm=I=-14:TP=-1.5:LRA=11,aresample={AUDIO_SR}[aout]")
+    # Tiny fade-in (no click at the start) and a short fade-out at the tail so the music
+    # doesn't hard-cut when the Shorts loops back to the first frame.
+    fade_out_st = max(total - 0.35, 0.0)
+    aparts.append(
+        f"[mixed]loudnorm=I=-14:TP=-1.5:LRA=11,"
+        f"afade=t=in:st=0:d=0.08,afade=t=out:st={fade_out_st:.3f}:d=0.35,"
+        f"aresample={AUDIO_SR}[aout]")
 
     # ---- picture: one unified cinematic grade + subtle film grain + vignette, then the
     #      captions on top (so the text stays crisp and ungraded).
@@ -1244,7 +1258,7 @@ def render(images, voice_mp3, words, highlights, hook_line, out_path, work_dir, 
     clips = []
     for i, img in enumerate(images):
         p = work_dir / f"clip_{i:02d}.mp4"
-        render_motion_clip(img, durs[i], i, p)
+        render_motion_clip(img, durs[i], i, p, opener=(i == 0))
         clips.append(p)
     loop_clip = work_dir / "clip_loop.mp4"
     render_motion_clip(images[0], dl, 0, loop_clip)
@@ -1291,8 +1305,20 @@ def render(images, voice_mp3, words, highlights, hook_line, out_path, work_dir, 
     fonts_dir = FONTS_DIR
     out = Path(out_path)
     mux_final(silent, captions, voice_local, bgm, events, total, out, work_dir, fonts_dir)
+
+    # Cover/thumbnail: grab the "reveal" beat out of the finished video as a title image.
+    cover = out.with_name(out.stem + ".cover.jpg")
+    cover_path = ""
+    try:
+        _run(["ffmpeg", "-y", "-ss", f"{max(reveal, 0.2):.2f}", "-i", out.name,
+              "-frames:v", "1", "-q:v", "2", cover.name], cwd=work_dir)
+        shutil.move(str(work_dir / cover.name), str(cover))
+        cover_path = str(cover)
+    except Exception:  # noqa: BLE001
+        cover_path = ""
+
     log(f"  done -> {out}")
-    return str(out)
+    return str(out), cover_path
 
 
 """
@@ -1333,6 +1359,14 @@ HARD RULES
   State quantities at their documented size; do not inflate counts (say "hundreds of thousands of
   bats", not "millions").
 - NEVER name a service branch, unit or location you are not certain of; if unsure, leave it out.
+- NO SINGLE-CAUSE OVERCLAIMS: never claim that ONE event, ruling, law, discovery, death or illness
+  ENDED, banned, shut down or destroyed an entire industry, practice or era on its own unless that
+  is literally documented. Prefer "helped end", "was a turning point" or "sped up the phase-out"
+  over "ended", "banned" or "destroyed". (e.g. a single 1920s court ruling did NOT single-handedly
+  end industrial radium use - say it exposed the danger and forced reforms.)
+- CALIBRATE CONFIDENCE IN WORDING: if a date or figure is widely reported but you are not fully
+  certain, hedge it in the narration ("around 1928", "roughly", "reportedly") rather than stating
+  it as hard fact. Never present a guess as a precise number.
 - SPOILER-FREE HOOK: the first line (0:00-0:03) teases a mystery/paradox/clue. It must
   NEVER reveal the payoff/twist, and must NOT name the episode's key subject/object or the answer
   - keep it intriguing with a vague phrase (e.g. say "an unlikely weapon", NOT "camels").
@@ -2055,7 +2089,7 @@ def make_metadata_block(script: dict) -> str:
 
 def run_episode(script: dict, progress=None, log=print, provided_images=None,
                 bgm=None, sfx_overrides=None, include_music=True, include_sfx=True):
-    """Render the full episode. Returns (video_path, metadata_text).
+    """Render the full episode. Returns (video_path, metadata_text, cover_path).
 
     If ``provided_images`` is a non-empty list of image paths, those are used as-is
     (e.g. images you generated yourself on Leonardo AI) and AI generation is skipped.
@@ -2105,7 +2139,7 @@ def run_episode(script: dict, progress=None, log=print, provided_images=None,
     def vlog(msg):
         log(msg)
 
-    render(
+    _video_path, cover_path = render(
         images=img_paths,
         voice_mp3=str(voice_mp3),
         words=words,
@@ -2123,4 +2157,4 @@ def run_episode(script: dict, progress=None, log=print, provided_images=None,
     )
 
     tick(1.0, "Done.")
-    return str(final_mp4), make_metadata_block(script)
+    return str(final_mp4), make_metadata_block(script), cover_path

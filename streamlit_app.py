@@ -369,7 +369,7 @@ if st.session_state.script:
 
             try:
                 with st.spinner("Rendering… this can take a few minutes (images + voice + video)."):
-                    video_path, meta = run_episode(
+                    video_path, meta, cover_path = run_episode(
                         script, progress=prog, log=log, provided_images=manual_images,
                         bgm=bgm_path, sfx_overrides=sfx_overrides,
                         include_music=include_music, include_sfx=include_sfx,
@@ -395,6 +395,17 @@ if st.session_state.script:
                     file_name=os.path.basename(video_path),
                     mime="video/mp4",
                 )
+
+            if cover_path and os.path.exists(cover_path):
+                st.caption("Cover / thumbnail (the story's reveal beat)")
+                st.image(cover_path, width=300)
+                with open(cover_path, "rb") as fh:
+                    st.download_button(
+                        "⬇️ Download cover (JPG)",
+                        fh.read(),
+                        file_name=os.path.basename(cover_path),
+                        mime="image/jpeg",
+                    )
 
             st.subheader("📋 Posting copy")
             st.markdown(meta)
