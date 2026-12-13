@@ -5,6 +5,7 @@ Stage 1: write today's script (rotating genre + narrator voice) -> you review/ed
 Stage 2: one tap renders the final 1080x1920 video + all posting copy.
 """
 import os
+import sys
 import tempfile
 from pathlib import Path
 
@@ -33,6 +34,11 @@ def _load_secrets():
 _load_secrets()
 
 # engine reads env vars at import time, so import only after secrets are applied
+# Drop any cached 'engine' module first: Streamlit keeps imported modules in memory
+# across reruns, so after a redeploy that only changed engine.py the OLD engine would
+# otherwise stay loaded (stale signatures) until a manual reboot. This forces the
+# freshly deployed engine.py to be re-imported on every rerun.
+sys.modules.pop("engine", None)
 from engine import (  # noqa: E402
     GEMINI_API_KEY, GENRES, PERSONAS, VOICES, record,
     list_episodes, delete_episode,
