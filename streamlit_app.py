@@ -292,6 +292,13 @@ if st.session_state.script:
             "Download royalty-free audio from any free library (YouTube Audio Library, Pixabay, "
             "Mixkit…) and upload it here. Leave empty to use the built-in music and sound effects."
         )
+        _mc1, _mc2 = st.columns(2)
+        include_music = _mc1.checkbox("Include background music", value=True, key="include_music")
+        include_sfx = _mc2.checkbox("Include sound effects", value=True, key="include_sfx")
+        st.caption(
+            "Switch either off to render a **clean voice-only cut** (e.g. so you can add your own "
+            "music and SFX later in an editor). When off, that bed is skipped even if you upload one."
+        )
         bgm_file = st.file_uploader(
             "Background music — one track (optional)",
             type=["mp3", "wav", "ogg", "m4a", "aac", "flac"],
@@ -365,6 +372,7 @@ if st.session_state.script:
                     video_path, meta = run_episode(
                         script, progress=prog, log=log, provided_images=manual_images,
                         bgm=bgm_path, sfx_overrides=sfx_overrides,
+                        include_music=include_music, include_sfx=include_sfx,
                     )
             except Exception as exc:  # noqa: BLE001
                 st.error(f"Render failed: {exc}")

@@ -1207,7 +1207,8 @@ def _plan_durations(n, words, triggers, voice_dur, td):
 
 # ---------------------------------------------------------------- orchestrator
 def render(images, voice_mp3, words, highlights, hook_line, out_path, work_dir, log=print,
-           bgm_override=None, sfx_overrides=None, image_triggers=None, title=""):
+           bgm_override=None, sfx_overrides=None, image_triggers=None, title="",
+           include_music=True, include_sfx=True):
 
     work_dir = Path(work_dir)
     if work_dir.exists():
@@ -1280,7 +1281,11 @@ def render(images, voice_mp3, words, highlights, hook_line, out_path, work_dir, 
         if p:
             events.append((p, at))
 
-    bgm = pick_bgm(bgm_override)
+    # Music and SFX are independent: either can be switched off so the render is a clean
+    # voice-only cut you can score yourself in an editor.
+    bgm = pick_bgm(bgm_override) if include_music else None
+    if not include_sfx:
+        events = []
 
     log("  mixing audio + burning captions...")
     fonts_dir = FONTS_DIR
@@ -2049,14 +2054,15 @@ def make_metadata_block(script: dict) -> str:
 
 
 def run_episode(script: dict, progress=None, log=print, provided_images=None,
-                bgm=None, sfx_overrides=None):
+                bgm=None, sfx_overrides=None, include_music=True, include_sfx=True):
     """Render the full episode. Returns (video_path, metadata_text).
 
     If ``provided_images`` is a non-empty list of image paths, those are used as-is
     (e.g. images you generated yourself on Leonardo AI) and AI generation is skipped.
     ``bgm`` is an optional path to a stock music track to use instead of the rotation.
     ``sfx_overrides`` optionally maps slots ("whoosh"/"thud"/"riser"/"paper") to your
-    own stock SFX files.
+    own stock SFX files. ``include_music`` / ``include_sfx`` switch the two built-in
+    audio beds off independently, leaving a clean voice-only cut to score later.
     """
     def tick(frac, desc):
         if progress:
@@ -2112,6 +2118,8 @@ def run_episode(script: dict, progress=None, log=print, provided_images=None,
         sfx_overrides=sfx_overrides,
         image_triggers=script.get("image_triggers", []),
         title=script.get("topic") or script.get("title", ""),
+        include_music=include_music,
+        include_sfx=include_sfx,
     )
 
     tick(1.0, "Done.")
