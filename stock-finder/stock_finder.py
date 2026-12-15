@@ -199,6 +199,8 @@ with st.sidebar:
         key_in = st.text_input("Pixabay API key", type="password",
                                help="Free from pixabay.com/api/docs")
     st.caption("📱 Vertical (9:16) only — built for Shorts / Reels / TikTok.")
+    st.caption("⚡ Previews load low-res to stay fast. Click **View full quality** to "
+               "see it big; downloads always use the highest resolution available.")
 
     per_type = st.slider("Results per search phrase", 5, 50, 15)
     order = st.selectbox("Sort by", ["popular", "latest"], index=0)
@@ -246,13 +248,37 @@ if c2.button("Clear", use_container_width=True):
     st.rerun()
 
 
+def _toggle(key: str) -> None:
+    st.session_state[key] = not st.session_state.get(key, False)
+
+
 def mini_hit(hit: dict) -> dict:
-    """Pixabay image hit -> grid item."""
-    url = hit.get("largeImageURL") or hit.get("webformatURL")
-    return {"id": hit["id"], "thumb": hit.get("webformatURL"), "url": url,
-            "name": f"pixabay_{hit['id']}.jpg", "mime": "image/jpeg",
-            "meta": f"{', '.join(hit.get('tags','').split(', ')[:4])} · "
-                    f"{hit.get('user','?')} · {hit.get('downloads',0)} dls"}
+    """Pixabay image hit -> grid item (light preview, highest-res download)."""
+    return {
+        "id": hit["id"],
+        "preview": hit.get("previewURL") or hit.get("webformatURL"),
+        "full": hit.get("largeImageURL") or hit.get("webformatURL"),
+        "best": (hit.get("imageURL") or hit.get("fullHDURL")
+                 or hit.get("largeImageURL") or hit.get("webformatURL")),
+        "name": f"pixabay_{hit['id']}.jpg",
+        "mime": "image/jpeg",
+        "meta": f"{', '.join(hit.get('tags','').split(', ')[:4])} · "
+                f"{hit.get('user','?')} · {hit.get('downloads',0)} dls",
+    }
+
+
+def vid_preview_url(hit: dict) -> str | None:
+    """Cheapest stream, used only for the on-page preview to save data."""
+    v = hit.get("videos", {})
+    for q in ("tiny", "small", "medium", "large"):
+        u = (v.get(q) or {}).get("url")
+        if u:
+            return u
+    return None
+
+
+def vid_best_url(hit: dict, quality: str) -> str:
+    return (get_size(hit, quality) or {}).get("url") or (vid_preview_url(hit) or "")
 
 
 def render_grid(items: list[dict], tag: str) -> None:
@@ -262,12 +288,21 @@ def render_grid(items: list[dict], tag: str) -> None:
     cols = st.columns(3)
     for i, it in enumerate(items):
         with cols[i % 3]:
-            st.image(it["thumb"], use_container_width=True)
+            # light 150px preview keeps the page fast; full quality loads on demand
+            st.image(it["preview"], use_container_width=True)
             st.caption(it["meta"])
             key = f"pick_{tag}_{it['id']}"
-            st.session_state.media_index[key] = (it["name"], it["url"], it["mime"])
+            st.session_state.media_index[key] = (it["name"], it["best"], it["mime"])
             st.checkbox("⭐ Pick", key=key)
-            st.link_button("⬇ Open / save", it["url"], use_container_width=True)
+            open_key = f"open_{tag}_{it['id']}"
+            st.button(("🔽 Low-data preview" if st.session_state.get(open_key)
+                       else "🔍 View full quality"),
+                      key=f"btn_{open_key}", use_container_width=True,
+                      on_click=_toggle, args=(open_key,))
+            if st.session_state.get(open_key):
+                st.image(it["full"], use_container_width=True)
+            st.link_button("⬇ Download highest quality", it["best"],
+                           use_container_width=True)
 
 
 def render_videos(items: list[dict], tag: str) -> None:
@@ -277,25 +312,33 @@ def render_videos(items: list[dict], tag: str) -> None:
     cols = st.columns(2)
     for i, hit in enumerate(items):
         with cols[i % 2]:
-            preview = (hit.get("videos", {}).get("medium") or {}).get("url")
-            if preview:
-                st.video(preview)
-            best = "medium" if hit.get("videos", {}).get("medium") else "small"
-            options = [q for q in ("large", "medium", "small", "tiny") if hit.get("videos", {}).get(q)]
+            options = [q for q in ("large", "medium", "small", "tiny")
+                       if (hit.get("videos", {}).get(q) or {}).get("url")]
+            open_key = f"open_{tag}_{hit['id']}"
+            full = st.session_state.get(open_key, False)
+            # light stream by default; the full-quality stream only loads when asked
+            src = (vid_best_url(hit, options[0]) if full and options
+                   else vid_preview_url(hit))
+            if src:
+                st.video(src)
             quality = st.selectbox(
-                "Download size", options or ["small"],
-                index=min(len(options) - 1, max(0, options.index(best))) if options else 0,
+                "Download size", options or ["small"], index=0,
                 key=f"q_{tag}_{hit['id']}",
-                format_func=lambda q: f"{q} — {get_size(hit,q).get('width','?')}×{get_size(hit,q).get('height','?')}",
+                format_func=lambda q: f"download · {q} — "
+                    f"{get_size(hit,q).get('width','?')}×{get_size(hit,q).get('height','?')}",
                 label_visibility="collapsed",
             )
             size = get_size(hit, quality)
             st.caption(f"{hit.get('tags','')[:60]} · {hit.get('duration',0)}s · "
-                       f"{hit.get('downloads',0)} dls{'  ·  wide' if not is_portrait_video(hit) else ''}")
+                       f"{hit.get('downloads',0)} dls"
+                       f"{'  ·  wide' if not is_portrait_video(hit) else ''}")
             key = f"pick_{tag}_{hit['id']}"
             st.session_state.media_index[key] = (
                 f"pixabay_{hit['id']}.mp4", size.get("url", ""), "video/mp4")
             st.checkbox("⭐ Pick", key=key)
+            st.button(("🔽 Low-data preview" if full else "🔍 View full quality"),
+                      key=f"btn_{open_key}", use_container_width=True,
+                      on_click=_toggle, args=(open_key,))
             if size.get("url"):
                 st.link_button("⬇ Open / save", size["url"], use_container_width=True)
 
