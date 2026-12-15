@@ -311,7 +311,7 @@ def mini_hit(hit: dict) -> dict:
     """Pixabay image hit -> grid item (light preview, highest-res download)."""
     return {
         "id": hit["id"],
-        "preview": hit.get("previewURL") or hit.get("webformatURL"),
+        "preview": hit.get("webformatURL") or hit.get("previewURL"),
         "full": hit.get("largeImageURL") or hit.get("webformatURL"),
         "best": (hit.get("imageURL") or hit.get("fullHDURL")
                  or hit.get("largeImageURL") or hit.get("webformatURL")),
@@ -323,9 +323,9 @@ def mini_hit(hit: dict) -> dict:
 
 
 def vid_preview_url(hit: dict) -> str | None:
-    """Cheapest stream, used only for the on-page preview to save data."""
+    """Clear-but-light stream (~360p) used for the on-page preview."""
     v = hit.get("videos", {})
-    for q in ("tiny", "small", "medium", "large"):
+    for q in ("small", "medium", "tiny", "large"):
         u = (v.get(q) or {}).get("url")
         if u:
             return u
@@ -343,7 +343,7 @@ def render_grid(items: list[dict], tag: str) -> None:
     cols = st.columns(3)
     for i, it in enumerate(items):
         with cols[i % 3]:
-            # light 150px preview keeps the page fast; full quality loads on demand
+            # ~640px preview is clear but light; full quality loads on demand
             st.image(it["preview"], use_container_width=True)
             st.caption(it["meta"])
             key = f"pick_{tag}_{it['id']}"
