@@ -77,11 +77,15 @@ def _pick_music(music_dir: Path | None) -> Path | None:
 
 
 def finalize(video: Path, audio: Path, ass: Path, out: Path,
-             music_dir: Path | None = None, music_volume: float = 0.10,
+             music: Path | None = None, music_dir: Path | None = None,
+             music_volume: float = 0.10,
              sfx_events: list[tuple[Path, int]] | None = None,
              sfx_volume: float = 0.5) -> Path:
-    """Mux silent video + voiceover, burn captions, mix music + SFX."""
-    music = _pick_music(music_dir)
+    """Mux silent video + voiceover, burn captions, mix music + SFX.
+
+    `music` is used if given, otherwise the first track found in `music_dir`.
+    """
+    music = music or _pick_music(music_dir)
     sfx_events = sfx_events or []
     v, a, o = str(video.resolve()), str(audio.resolve()), str(out.resolve())
 

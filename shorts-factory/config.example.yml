@@ -22,7 +22,10 @@ fps: 30
 # Caption font (must exist on the runner; DejaVu Sans ships with the workflow)
 captions_font: "DejaVu Sans"
 
-# Background music is optional. Drop an .mp3 into assets/music/ to enable it.
+# Background music. Leave true to auto-use a built-in track matched to the
+# script's mood (tense/disaster/dark/mystery/wonder). Drop your own .mp3 into
+# assets/music/ to override it.
+music: true
 music_volume: 0.10
 
 # Seconds per visual cut. Lower = faster, punchier cutting (2.0-3.0 is a good range).

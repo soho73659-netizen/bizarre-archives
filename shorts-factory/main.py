@@ -12,7 +12,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from pipeline import assemble, captions, script_gen, sfx, tts, visuals
+from pipeline import assemble, captions, music, script_gen, sfx, tts, visuals
 from pipeline.config import ROOT, Config
 
 
@@ -84,9 +84,18 @@ def build(cfg: Config, upload: bool) -> Path:
         sfx_events.append((lib["boom"], 60))
         sfx_events.extend((lib["whoosh"], int(ct * 1000)) for ct in cut_times)
 
+    # background music: your own track wins, otherwise pick a mood-matched bed
+    track = assemble._pick_music(ROOT / "assets" / "music")
+    if track is not None:
+        print(f"[music] using your track: {track.name}")
+    elif cfg.get("music", True):
+        mood = music.detect_mood(script)
+        track = music.ensure(mood, work / "music")
+        print(f"[music] built-in '{mood}' bed: {track.name}")
+
     out = out_dir / "short.mp4"
     assemble.finalize(silent, voice_track, ass, out,
-                      music_dir=ROOT / "assets" / "music",
+                      music=track,
                       music_volume=cfg["music_volume"],
                       sfx_events=sfx_events,
                       sfx_volume=cfg["sfx_volume"])
