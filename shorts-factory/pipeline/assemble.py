@@ -1,4 +1,4 @@
-"""Video assembly with ffmpeg: Ken-Burns segments, concat, captions, audio mix."""
+"""Video assembly with ffmpeg: clip segments, concat, captions, audio mix."""
 from __future__ import annotations
 
 import subprocess
@@ -9,17 +9,37 @@ def _run(cmd: list[str], cwd: Path | None = None) -> None:
     subprocess.run(cmd, check=True, capture_output=True, text=True, cwd=cwd)
 
 
-def build_segment(image: Path, duration: float, out: Path, width: int, height: int, fps: int) -> Path:
-    """One image -> a video clip with a slow Ken-Burns zoom (9:16)."""
+def build_segment(media: dict, duration: float, out: Path, width: int, height: int,
+                  fps: int, direction: int = 1) -> Path:
+    """One media item -> a 9:16 clip of `duration` seconds.
+
+    Video media is scaled/cropped (and looped if shorter than the cut); still
+    images get an alternating Ken-Burns zoom so every cut moves.
+    """
+    src = str(media["path"])
+
+    if media.get("kind") == "video":
+        vf = (
+            f"scale={width}:{height}:force_original_aspect_ratio=increase,"
+            f"crop={width}:{height},setsar=1,fps={fps}"
+        )
+        _run([
+            "ffmpeg", "-y", "-stream_loop", "-1", "-i", src, "-t", f"{duration:.3f}",
+            "-vf", vf, "-an", "-c:v", "libx264", "-preset", "veryfast",
+            "-pix_fmt", "yuv420p", "-r", str(fps), str(out),
+        ])
+        return out
+
     frames = max(2, int(duration * fps))
+    zoom = "min(zoom+0.0014,1.18)" if direction >= 0 else "max(1.001,1.18-0.0014*on)"
     vf = (
         f"scale={width}:{height}:force_original_aspect_ratio=increase,"
         f"crop={width}:{height},"
-        f"zoompan=z='min(zoom+0.0006,1.12)':d={frames}"
-        f":x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={width}x{height}:fps={fps}"
+        f"zoompan=z='{zoom}':d={frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
+        f":s={width}x{height}:fps={fps}"
     )
     _run([
-        "ffmpeg", "-y", "-loop", "1", "-i", str(image), "-t", f"{duration:.3f}",
+        "ffmpeg", "-y", "-loop", "1", "-i", src, "-t", f"{duration:.3f}",
         "-vf", vf, "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
         "-r", str(fps), str(out),
     ])
@@ -57,33 +77,42 @@ def _pick_music(music_dir: Path | None) -> Path | None:
 
 
 def finalize(video: Path, audio: Path, ass: Path, out: Path,
-             music_dir: Path | None = None, music_volume: float = 0.10) -> Path:
-    """Mux silent video + voiceover, burn captions, optionally mix background music."""
+             music_dir: Path | None = None, music_volume: float = 0.10,
+             sfx_events: list[tuple[Path, int]] | None = None,
+             sfx_volume: float = 0.5) -> Path:
+    """Mux silent video + voiceover, burn captions, mix music + SFX."""
     music = _pick_music(music_dir)
-    v = str(video.resolve())
-    a = str(audio.resolve())
-    o = str(out.resolve())
+    sfx_events = sfx_events or []
+    v, a, o = str(video.resolve()), str(audio.resolve()), str(out.resolve())
+
+    inputs = ["-i", v, "-i", a]
+    parts = ["[1:a]volume=1.0[voice]"]
+    mix = ["[voice]"]
+    idx = 2
 
     if music:
-        filter_complex = (
-            f"[1:a]volume=1.0[voice];"
-            f"[2:a]volume={music_volume},aloop=loop=-1:size=2e9[bg];"
-            f"[voice][bg]amix=inputs=2:duration=first:dropout_transition=0[aout]"
-        )
-        _run([
-            "ffmpeg", "-y", "-i", v, "-i", a, "-i", str(music.resolve()),
-            "-filter_complex", filter_complex,
-            "-map", "0:v", "-map", "[aout]",
-            "-vf", f"ass={ass.name}",
-            "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-b:a", "192k", "-shortest", o,
-        ], cwd=ass.parent)
+        inputs += ["-i", str(music.resolve())]
+        parts.append(f"[{idx}:a]volume={music_volume},aloop=loop=-1:size=2e9[bg]")
+        mix.append("[bg]")
+        idx += 1
+
+    for i, (sfx_path, delay_ms) in enumerate(sfx_events):
+        inputs += ["-i", str(Path(sfx_path).resolve())]
+        parts.append(f"[{idx}:a]volume={sfx_volume},adelay={delay_ms}|{delay_ms}[sfx{i}]")
+        mix.append(f"[sfx{i}]")
+        idx += 1
+
+    common = [
+        "-vf", f"ass={ass.name}",
+        "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "192k", "-shortest", o,
+    ]
+
+    if len(mix) > 1:
+        parts.append(f"{''.join(mix)}amix=inputs={len(mix)}:duration=first:normalize=0[aout]")
+        _run(["ffmpeg", "-y", *inputs, "-filter_complex", ";".join(parts),
+              "-map", "0:v", "-map", "[aout]", *common], cwd=ass.parent)
     else:
-        _run([
-            "ffmpeg", "-y", "-i", v, "-i", a,
-            "-map", "0:v", "-map", "1:a",
-            "-vf", f"ass={ass.name}",
-            "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-b:a", "192k", "-shortest", o,
-        ], cwd=ass.parent)
+        _run(["ffmpeg", "-y", *inputs, "-map", "0:v", "-map", "1:a", *common],
+             cwd=ass.parent)
     return out

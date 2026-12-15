@@ -34,7 +34,8 @@ This needs no computer and no server. GitHub runs it for free.
    | Secret | Where to get it (free) |
    |--------|------------------------|
    | `GROQ_API_KEY` | <https://console.groq.com/keys> — sign in, create key. No card. |
-   | `PEXELS_API_KEY` | <https://www.pexels.com/api/> — sign up, copy key. |
+   | `PIXABAY_API_KEY` | <https://pixabay.com/api/docs/> — register, verify email, copy key. Powers real **video** b-roll + photos. |
+   | `PEXELS_API_KEY` | <https://www.pexels.com/api/> — optional; Pexels has paused new key issuance, so Pixabay is the main one. |
 3. **Run it from your phone:** open the repo in the **GitHub mobile app** → **Actions** → **Generate Short** → **Run workflow** (optionally type a topic) → **Run**.
 4. When it finishes, download the video from the run's **Artifacts → short** (`short.mp4` + `short.json`), or let it upload straight to YouTube (below).
 
@@ -72,6 +73,9 @@ Copy `config.example.yml` → `config.yml` (or set env vars). All fields optiona
 | `fps` | Frame rate | `30` |
 | `captions_font` | Caption font name on the runner | `DejaVu Sans` |
 | `music_volume` | Background music level (0–1) | `0.10` |
+| `clip_len` | Seconds per visual cut (lower = faster cutting) | `2.6` |
+| `sfx` | Generated transition/impact sound effects on/off | `true` |
+| `sfx_volume` | SFX level (0–1) | `0.5` |
 
 To list available voices: `edge-tts --list-voices`.
 
@@ -93,5 +97,5 @@ Local run: `pip install -r requirements.txt && python main.py`
 ## Limitations
 
 - `edge-tts` needs internet and depends on Microsoft's service; it may occasionally change.
-- The zero-key background fallback is plain gradients — add `PEXELS_API_KEY` for real footage.
+- With no media key the fallback is animated gradient backgrounds — add `PIXABAY_API_KEY` for real moving **video** b-roll (the biggest quality jump).
 - Free-tier LLM rate limits apply; the pipeline falls back automatically if a call fails.
