@@ -161,6 +161,20 @@ def auto_excludes(script: str) -> list[str]:
     return list(PEOPLE) if any(c in s for c in _EMPTY_CUES) else []
 
 
+def _tag_words(hit: dict) -> set[str]:
+    return set(re.findall(r"[a-z0-9]+", (hit.get("tags") or "").lower()))
+
+
+def _term_matches(term: str, tagwords: set[str]) -> bool:
+    """Loose match: exact word, or a shared 5-letter stem (alley ~ alleyway)."""
+    if term in tagwords:
+        return True
+    if len(term) >= 5:
+        head = term[:5]
+        return any(len(w) >= 5 and w[:5] == head for w in tagwords)
+    return False
+
+
 def ranked(hits: dict, terms: list[str], excludes: list[str], level: str) -> list[dict]:
     """Drop excluded hits, score the rest by keyword overlap, most relevant first."""
     scored = []
@@ -168,7 +182,8 @@ def ranked(hits: dict, terms: list[str], excludes: list[str], level: str) -> lis
         tags = (h.get("tags") or "").lower()
         if any(x in tags for x in excludes):
             continue
-        score = sum(1 for t in terms if t in tags)
+        words = _tag_words(h)
+        score = sum(1 for t in terms if _term_matches(t, words))
         if level == "strict" and score < 2:
             continue
         if level == "balanced" and terms and score < 1:
@@ -178,10 +193,75 @@ def ranked(hits: dict, terms: list[str], excludes: list[str], level: str) -> lis
     return [h for _, h in scored]
 
 
+# --- colour + scene helpers ------------------------------------------------
+_COLOR_WORDS = {
+    "grayscale": ["grayscale", "black and white", "black-and-white", "monochrome"],
+    "black": ["black", "midnight"],
+    "white": ["white", "snow", "pale"],
+    "gray": ["gray", "grey", "mist", "fog"],
+    "blue": ["blue", "twilight", "navy", "azure", "indigo", "dusk"],
+    "orange": ["orange", "amber", "golden", "gold", "sunset", "sunrise", "warm"],
+    "yellow": ["yellow"],
+    "red": ["red", "crimson", "scarlet"],
+    "green": ["green", "emerald"],
+    "turquoise": ["turquoise", "teal", "cyan", "aqua"],
+    "pink": ["pink", "rose"],
+    "brown": ["brown", "sepia", "wooden", "rust"],
+    "lilac": ["lilac", "purple", "violet"],
+}
+
+
+def auto_colors(script: str) -> str:
+    """Pixabay colour filter guessed from the script (max two, grayscale wins).
+
+    Colours are ordered by where their cue first appears in the script, so the
+    dominant opening tones (e.g. "twilight blue ... warm amber") win over a
+    colour mentioned only in passing (e.g. a "black iron lamp").
+    """
+    s = script.lower()
+    hits: list[tuple[int, str]] = []
+    for c, words in _COLOR_WORDS.items():
+        where = min((s.find(w) for w in words if w in s), default=-1)
+        if where >= 0:
+            hits.append((where, c))
+    out = [c for _, c in sorted(hits)]
+    if "grayscale" in out:
+        return "grayscale"
+    return ",".join(out[:2])
+
+
+def _clip(text: str, n: int = 80) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= n else text[: n - 1] + "…"
+
+
+def split_scenes(text: str) -> list[str]:
+    """Break a multi-scene script into per-shot chunks (blank lines, else sentences)."""
+    blocks = [b.strip() for b in re.split(r"\n\s*\n+", text) if b.strip()]
+    if len(blocks) > 1:
+        good = [b for b in blocks if len(_words(b)) >= 2]
+        return good or blocks
+    parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+", text.strip())]
+    parts = [p for p in parts if len(_words(p)) >= 4]
+    return parts if len(parts) > 1 else [text.strip()]
+
+
+def build_groups(script: str, use_ai: bool, scenes_on: bool) -> list[dict]:
+    """One search group per scene: phrases, key words, exclusions and colours."""
+    scenes = split_scenes(script) if scenes_on else [script.strip()]
+    return [{
+        "label": _clip(sc, 80),
+        "queries": build_queries(sc, use_ai),
+        "terms": key_terms(sc),
+        "auto_excl": auto_excludes(sc),
+        "colors": auto_colors(sc),
+    } for sc in scenes]
+
+
 # --- Pixabay calls ---------------------------------------------------------
 @st.cache_data(show_spinner=False, ttl=1800)
 def search_images(key: str, query: str, kind: str, per_page: int, page: int,
-                  order: str, min_height: int) -> list[dict]:
+                  order: str, min_height: int, colors: str = "") -> list[dict]:
     params = {
         "key": key, "q": sanitize(query), "image_type": kind,
         "orientation": "vertical", "per_page": per_page, "page": page,
@@ -189,6 +269,8 @@ def search_images(key: str, query: str, kind: str, per_page: int, page: int,
     }
     if min_height:
         params["min_height"] = min_height
+    if colors:
+        params["colors"] = colors
     r = requests.get(IMG_API, params=params, timeout=25)
     r.raise_for_status()
     return r.json().get("hits", [])
@@ -225,10 +307,9 @@ def get_size(hit: dict, quality: str) -> dict:
 
 
 # --- state -----------------------------------------------------------------
-for k, v in {"queries": [], "page": 1, "searched": False, "terms": [],
-             "auto_excl": []}.items():
+for k, v in {"groups": [], "page": 1, "searched": False, "make_zip": False}.items():
     st.session_state.setdefault(k, v)
-st.session_state.setdefault("media_index", {})  # checkbox key -> (filename, url)
+st.session_state.setdefault("media_index", {})  # checkbox key -> pick info
 
 
 # --- UI --------------------------------------------------------------------
@@ -253,6 +334,12 @@ with st.sidebar:
     dur = st.selectbox("Video length", ["any", "under 5s", "5–15s", "over 15s"], index=0)
     show_landscape = st.checkbox("Also show wide videos", value=False,
                                  help="Portrait videos are rare; enable to top up the video tab.")
+    scenes_on = st.checkbox("Search each scene separately", value=True,
+                            help="A multi-line / multi-sentence script is searched scene by "
+                                 "scene, so every beat gets its own b-roll.")
+    match_colors = st.checkbox("Match the colours in my script", value=True,
+                               help="Reads words like blue, amber, golden, black-and-white "
+                                    "and uses Pixabay's colour filter.")
     use_ai = st.checkbox("Use AI to write search phrases", value=True,
                          help="Gemini/Groq if keyed; falls back to keyword extraction automatically.")
     rel = st.selectbox("Relevance filter", ["balanced", "strict", "off"], index=0,
@@ -286,19 +373,17 @@ if c1.button("Search", type="primary", use_container_width=True):
         st.warning("Describe what you need first.")
     else:
         with st.spinner("Writing search phrases…"):
-            st.session_state.queries = build_queries(script, use_ai)
-        st.session_state.terms = key_terms(script)
-        st.session_state.auto_excl = auto_excludes(script)
+            st.session_state.groups = build_groups(script, use_ai, scenes_on)
         st.session_state.page = 1
         st.session_state.searched = True
+        st.session_state.make_zip = False
         st.session_state.media_index = {}
 if c2.button("Clear", use_container_width=True):
     st.cache_data.clear()
-    st.session_state.queries = []
+    st.session_state.groups = []
     st.session_state.page = 1
     st.session_state.searched = False
-    st.session_state.terms = []
-    st.session_state.auto_excl = []
+    st.session_state.make_zip = False
     st.session_state.media_index = {}
     st.rerun()
 
@@ -317,6 +402,7 @@ def mini_hit(hit: dict) -> dict:
                  or hit.get("largeImageURL") or hit.get("webformatURL")),
         "name": f"pixabay_{hit['id']}.jpg",
         "mime": "image/jpeg",
+        "credit": f"{hit.get('user','?')} · Pixabay (photo)",
         "meta": f"{', '.join(hit.get('tags','').split(', ')[:4])} · "
                 f"{hit.get('user','?')} · {hit.get('downloads',0)} dls",
     }
@@ -347,7 +433,9 @@ def render_grid(items: list[dict], tag: str) -> None:
             st.image(it["preview"], use_container_width=True)
             st.caption(it["meta"])
             key = f"pick_{tag}_{it['id']}"
-            st.session_state.media_index[key] = (it["name"], it["best"], it["mime"])
+            st.session_state.media_index[key] = {
+                "name": it["name"], "url": it["best"],
+                "mime": it["mime"], "credit": it["credit"]}
             st.checkbox("⭐ Pick", key=key)
             open_key = f"open_{tag}_{it['id']}"
             st.button(("🔽 Low-data preview" if st.session_state.get(open_key)
@@ -356,8 +444,16 @@ def render_grid(items: list[dict], tag: str) -> None:
                       on_click=_toggle, args=(open_key,))
             if st.session_state.get(open_key):
                 st.image(it["full"], use_container_width=True)
-            st.link_button("⬇ Download highest quality", it["best"],
-                           use_container_width=True)
+            dl_key = f"dl_{tag}_{it['id']}"
+            st.button("⬇ Download file", key=f"btn_{dl_key}", use_container_width=True,
+                      on_click=_toggle, args=(dl_key,))
+            if st.session_state.get(dl_key):
+                try:
+                    st.download_button(f"💾 Save {it['name']}", data=fetch_bytes(it["best"]),
+                                       file_name=it["name"], mime=it["mime"],
+                                       key=f"save_{dl_key}", use_container_width=True)
+                except Exception:  # noqa: BLE001
+                    st.warning("Couldn't fetch the file just now — try again.")
 
 
 def render_videos(items: list[dict], tag: str) -> None:
@@ -388,106 +484,154 @@ def render_videos(items: list[dict], tag: str) -> None:
                        f"{hit.get('downloads',0)} dls"
                        f"{'  ·  wide' if not is_portrait_video(hit) else ''}")
             key = f"pick_{tag}_{hit['id']}"
-            st.session_state.media_index[key] = (
-                f"pixabay_{hit['id']}.mp4", size.get("url", ""), "video/mp4")
+            st.session_state.media_index[key] = {
+                "name": f"pixabay_{hit['id']}.mp4", "url": size.get("url", ""),
+                "mime": "video/mp4",
+                "credit": f"{hit.get('user','?')} · Pixabay (video)"}
             st.checkbox("⭐ Pick", key=key)
             st.button(("🔽 Low-data preview" if full else "🔍 View full quality"),
                       key=f"btn_{open_key}", use_container_width=True,
                       on_click=_toggle, args=(open_key,))
-            if size.get("url"):
-                st.link_button("⬇ Open / save", size["url"], use_container_width=True)
+            dl_key = f"dl_{tag}_{hit['id']}"
+            st.button("⬇ Download file", key=f"btn_{dl_key}", use_container_width=True,
+                      on_click=_toggle, args=(dl_key,),
+                      disabled=not size.get("url"))
+            if st.session_state.get(dl_key) and size.get("url"):
+                try:
+                    st.download_button(f"💾 Save pixabay_{hit['id']}.mp4",
+                                       data=fetch_bytes(size["url"]),
+                                       file_name=f"pixabay_{hit['id']}.mp4",
+                                       mime="video/mp4", key=f"save_{dl_key}",
+                                       use_container_width=True)
+                except Exception:  # noqa: BLE001
+                    st.warning("Couldn't fetch the file just now — try again.")
 
 
-if st.session_state.searched and st.session_state.queries:
-    qs = st.session_state.queries
-    st.markdown("**Search phrases** (edit and re-search if you like):")
-    edited = st.text_area("phrases", value="\n".join(qs), height=90,
-                          label_visibility="collapsed")
-    rc1, rc2, _ = st.columns([1, 1, 4])
-    if rc1.button("Re-search these", use_container_width=True):
-        st.session_state.queries = [sanitize(l) for l in edited.splitlines() if sanitize(l)]
-        st.session_state.page = 1
-        st.session_state.media_index = {}
-        st.rerun()
-
+def search_all(queries: list[str], ui: dict, colors: str) -> tuple[dict, dict, dict]:
+    """Run every phrase across pages; return (photos, illustrations, videos)."""
     photos: dict[int, dict] = {}
     illus: dict[int, dict] = {}
     vids: dict[int, dict] = {}
-    err = None
-    with st.spinner(f"Searching Pixabay… (page 1–{st.session_state.page})"):
-        try:
-            for q in st.session_state.queries:
-                for pg in range(1, st.session_state.page + 1):
-                    for h in search_images(key_in, q, "photo", per_type, pg, order,
-                                           int(min_res) if min_res != "any" else 0):
-                        photos[h["id"]] = h
-                    for h in search_images(key_in, q, "illustration", per_type, pg, order,
-                                           int(min_res) if min_res != "any" else 0):
-                        illus[h["id"]] = h
-                    for h in search_videos(key_in, q, per_type, pg, order):
-                        vids[h["id"]] = h
-        except requests.HTTPError as e:
-            err = e
+    for q in queries:
+        for pg in range(1, ui["page"] + 1):
+            for h in search_images(ui["key"], q, "photo", ui["per_type"], pg, ui["order"],
+                                   ui["min_res"], colors):
+                photos[h["id"]] = h
+            for h in search_images(ui["key"], q, "illustration", ui["per_type"], pg,
+                                   ui["order"], ui["min_res"], colors):
+                illus[h["id"]] = h
+            for h in search_videos(ui["key"], q, ui["per_type"], pg, ui["order"]):
+                vids[h["id"]] = h
+    # a colour filter that matched nothing shouldn't leave you with an empty page
+    if colors and not (photos or illus or vids):
+        return search_all(queries, ui, "")
+    return photos, illus, vids
 
-    if err is not None:
-        code = err.response.status_code
-        hint = (" Check your Pixabay key (invalid keys and over-long phrases both "
-                "return 400)." if code == 400 else " Check your key or quota.")
-        st.error(f"Pixabay error {code}.{hint}")
+
+def render_group(idx: int, g: dict, ui: dict) -> None:
+    """Search one scene and lay out its photos / illustrations / videos."""
+    photos, illus, vids = search_all(g["queries"], ui, g["colors"])
 
     # videos: portrait first; optionally top up with wide ones
     portrait = {i: h for i, h in vids.items() if is_portrait_video(h)}
-    if show_landscape:
+    if ui["landscape"]:
         wide = {i: h for i, h in vids.items() if not is_portrait_video(h)}
         vids = {**portrait, **wide}
     else:
         vids = portrait
-        if not vids and st.session_state.searched:
+        if not vids:
             st.caption("No vertical videos found — tick “Also show wide videos” to see more.")
 
     # duration filter (client-side; Pixabay has no API for it)
-    if dur != "any":
+    if ui["dur"] != "any":
         def keep(h: dict) -> bool:
             d = h.get("duration", 0)
-            return {"under 5s": d < 5, "5–15s": 5 <= d <= 15, "over 15s": d > 15}[dur]
+            return {"under 5s": d < 5, "5–15s": 5 <= d <= 15, "over 15s": d > 15}[ui["dur"]]
         vids = {i: h for i, h in vids.items() if keep(h)}
 
-    # relevance: score by script keyword overlap, most relevant first, drop the noise
-    terms = st.session_state.get("terms", [])
-    excludes = ([e.strip().lower() for e in exclude_in.split(",") if e.strip()]
-                + st.session_state.get("auto_excl", []))
-    photos = ranked(photos, terms, excludes, rel)
-    illus = ranked(illus, terms, excludes, rel)
-    vids = ranked(vids, terms, excludes, rel)
-    if excludes or rel != "off":
-        st.caption(f"🔎 Relevance **{rel}** · hiding tags: "
-                   f"{', '.join(excludes) if excludes else '—'}")
-
-    picked = [k for k in st.session_state.media_index if st.session_state.get(k)]
+    # relevance: keyword overlap, most relevant first, drop the noise
+    excludes = ui["excludes"] + g["auto_excl"]
+    photos = ranked(photos, g["terms"], excludes, ui["rel"])
+    illus = ranked(illus, g["terms"], excludes, ui["rel"])
+    vids = ranked(vids, g["terms"], excludes, ui["rel"])
 
     t1, t2, t3 = st.tabs([f"📷 Photos ({len(photos)})",
                           f"🎨 Illustrations ({len(illus)})",
                           f"🎬 Videos ({len(vids)})"])
     with t1:
-        render_grid([mini_hit(h) for h in photos], "photo")
+        render_grid([mini_hit(h) for h in photos], f"{idx}_photo")
     with t2:
-        render_grid([mini_hit(h) for h in illus], "illus")
+        render_grid([mini_hit(h) for h in illus], f"{idx}_illus")
     with t3:
-        render_videos(vids, "vid")
+        render_videos(vids, f"{idx}_vid")
+
+
+if st.session_state.searched and st.session_state.groups:
+    groups = st.session_state.groups
+    single = len(groups) == 1
+
+    if single:
+        st.markdown("**Search phrases** (edit and re-search if you like):")
+        edited = st.text_area("phrases", value="\n".join(groups[0]["queries"]), height=90,
+                              label_visibility="collapsed")
+        rc1, rc2, _ = st.columns([1, 1, 4])
+        if rc1.button("Re-search these", use_container_width=True):
+            groups[0]["queries"] = [sanitize(l) for l in edited.splitlines() if sanitize(l)]
+            st.session_state.groups = groups
+            st.session_state.page = 1
+            st.session_state.media_index = {}
+            st.rerun()
+
+    ui = {
+        "key": key_in, "per_type": per_type, "order": order,
+        "min_res": int(min_res) if min_res != "any" else 0,
+        "dur": dur, "landscape": show_landscape, "rel": rel,
+        "excludes": [e.strip().lower() for e in exclude_in.split(",") if e.strip()],
+        "page": st.session_state.page,
+    }
+
+    with st.spinner(f"Searching Pixabay… (page 1–{st.session_state.page})"):
+        for idx, g in enumerate(groups):
+            if not match_colors:
+                g = {**g, "colors": ""}
+            if not single:
+                st.markdown(f"#### 🎬 Scene {idx + 1} · {g['label']}")
+            if g.get("colors"):
+                st.caption(f"🎨 matching colours: {g['colors']}")
+            if g["auto_excl"]:
+                st.caption("🚫 auto-hiding people (the shot is described as empty)")
+            try:
+                render_group(idx, g, ui)
+            except requests.HTTPError as e:
+                code = e.response.status_code
+                hint = (" Check your Pixabay key (invalid keys and over-long phrases both "
+                        "return 400)." if code == 400 else " Check your key or quota.")
+                st.error(f"Pixabay error {code}.{hint}")
+
+    picked = [k for k in st.session_state.media_index if st.session_state.get(k)]
 
     b1, b2, _ = st.columns([1, 1, 4])
-    if b1.button(f"🔁 Load more", use_container_width=True):
+    if b1.button("🔁 Load more", use_container_width=True):
         st.session_state.page += 1
         st.rerun()
-    if b2.button(f"📦 Download {len(picked)} picks (.zip)", use_container_width=True,
-                 disabled=not picked):
-        buf = io.BytesIO()
-        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+    with b2:
+        if st.button(f"📦 Download {len(picked)} picks (.zip)", use_container_width=True,
+                     disabled=not picked):
+            st.session_state.make_zip = True
+        if picked and st.session_state.make_zip:
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+                for k in picked:
+                    info = st.session_state.media_index[k]
+                    try:
+                        z.writestr(info["name"], fetch_bytes(info["url"]))
+                    except Exception:  # noqa: BLE001
+                        continue
+            st.download_button("💾 Save ZIP", data=buf.getvalue(),
+                               file_name="pixabay_picks.zip", mime="application/zip",
+                               use_container_width=True)
+
+    if picked:
+        with st.expander(f"ℹ️ Credits for {len(picked)} picks"):
             for k in picked:
-                name, url, _mime = st.session_state.media_index[k]
-                try:
-                    z.writestr(name, fetch_bytes(url))
-                except Exception:  # noqa: BLE001
-                    continue
-        st.download_button("💾 Save ZIP", data=buf.getvalue(),
-                           file_name="pixabay_picks.zip", mime="application/zip")
+                st.write("· " + st.session_state.media_index[k]["credit"])
