@@ -55,6 +55,8 @@ def build(cfg: Config, upload: bool) -> Path:
     used: set = set()
     segments: list[Path] = []
     cut_times: list[float] = []
+    cut_moods: list[str] = []
+    moods = [music.scene_mood(s.get("text", "")) for s in script["scenes"]]
     t = 0.0
     direction = 1
     for i, (scene, dur) in enumerate(zip(script["scenes"], durations)):
@@ -68,6 +70,7 @@ def build(cfg: Config, upload: bool) -> Path:
             direction = -direction
             if not (i == 0 and j == 0):
                 cut_times.append(t)
+                cut_moods.append(moods[i])
             segments.append(seg)
             t += cut
     silent = assemble.concat_video(segments, work / "silent.mp4")
@@ -80,9 +83,13 @@ def build(cfg: Config, upload: bool) -> Path:
 
     sfx_events: list[tuple[Path, int]] = []
     if cfg.get("sfx", True):
-        lib = sfx.ensure(work / "sfx")
-        sfx_events.append((lib["boom"], 60))
-        sfx_events.extend((lib["whoosh"], int(ct * 1000)) for ct in cut_times)
+        sfx_dir = work / "sfx"
+        hook_mood = moods[0] if moods else "mystery"
+        sfx_events.append((sfx.impact_for(hook_mood, sfx_dir), 60))
+        sfx_events.extend(
+            (sfx.whoosh_for(mood, sfx_dir), int(ct * 1000))
+            for mood, ct in zip(cut_moods, cut_times)
+        )
 
     # background music: your own track wins, otherwise build/pick a bed
     track = assemble._pick_music(ROOT / "assets" / "music")
