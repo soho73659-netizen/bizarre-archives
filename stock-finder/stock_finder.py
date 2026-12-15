@@ -61,6 +61,17 @@ def fetch_bytes(url: str) -> bytes:
     return r.content
 
 
+def is_portrait_video(hit: dict) -> bool:
+    """True when Pixabay's video sizes are taller than wide (9:16-ish)."""
+    vids = hit.get("videos", {})
+    for k in ("medium", "small", "large", "tiny"):
+        d = vids.get(k) or {}
+        w, h = d.get("width"), d.get("height")
+        if w and h:
+            return h > w
+    return False
+
+
 # --- optional AI keyword expansion ----------------------------------------
 def ai_keywords(script: str, want: int = 3) -> list[str]:
     """Turn a long description into a few short stock-search phrases.
@@ -120,8 +131,8 @@ with st.sidebar:
     else:
         key_in = st.text_input("Pixabay API key", type="password",
                                help="Free from pixabay.com/api/docs (paste once, stays in this session)")
-    orientation = st.selectbox("Orientation", ["all", "horizontal", "vertical"], index=0,
-                               help="Pick 'vertical' for Shorts/Reels")
+    orientation = "vertical"
+    st.caption("📱 Vertical (9:16) only — built for Shorts / Reels / TikTok.")
     per_page = st.slider("Results per type", 3, 30, 12)
     use_ai = st.checkbox("Use AI to turn my script into search phrases", value=True,
                          help="Uses Groq/Gemini if a key is set; otherwise the raw text is searched.")
@@ -234,6 +245,13 @@ if run:
                 except requests.HTTPError as e:
                     st.error(f"Pixabay error: {e.response.status_code}. Check your key / quota.")
                     break
+
+        # Pixabay can't filter videos by orientation, so keep only portrait ones
+        portrait = {i: h for i, h in vids.items() if is_portrait_video(h)}
+        if portrait:
+            vids = portrait
+        elif vids:
+            st.info("No vertical videos for this search — showing other orientations.")
 
         t1, t2, t3 = st.tabs([f"📷 Photos ({len(photos)})",
                               f"🎨 Illustrations ({len(illus)})",
