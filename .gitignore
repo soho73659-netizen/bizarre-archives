@@ -1,0 +1,18 @@
+# Local run output
+work/
+out/
+*.mp4
+*.mp3
+*.wav
+*.ass
+
+# Secrets / local config
+config.yml
+.env
+token.json
+client_secret.json
+
+# Python
+__pycache__/
+*.pyc
+.venv/
