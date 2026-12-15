@@ -73,6 +73,7 @@ Copy `config.example.yml` → `config.yml` (or set env vars). All fields optiona
 | `fps` | Frame rate | `30` |
 | `captions_font` | Caption font name on the runner | `DejaVu Sans` |
 | `music` | Built-in soundtrack on/off (auto-matched to script mood) | `true` |
+| `music_dynamic` | Score shifts mood scene-by-scene vs. one steady bed | `true` |
 | `music_volume` | Background music level (0–1) | `0.10` |
 | `clip_len` | Seconds per visual cut (lower = faster cutting) | `2.6` |
 | `sfx` | Generated transition/impact sound effects on/off | `true` |
@@ -100,4 +101,4 @@ Local run: `pip install -r requirements.txt && python main.py`
 - `edge-tts` needs internet and depends on Microsoft's service; it may occasionally change.
 - With no media key the fallback is animated gradient backgrounds — add `PIXABAY_API_KEY` for real moving **video** b-roll (the biggest quality jump).
 - Free-tier LLM rate limits apply; the pipeline falls back automatically if a call fails.
-- Background music is generated on the fly (no downloads, license-free) and matched to the script's mood — see `pipeline/music.py`. Drop your own `.mp3` into `assets/music/` to override it.
+- Background music is generated on the fly (no downloads, license-free) and its **mood shifts scene by scene** to follow the story — see `pipeline/music.py`. Drop your own `.mp3` into `assets/music/` to override it.

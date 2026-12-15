@@ -26,6 +26,9 @@ captions_font: "DejaVu Sans"
 # script's mood (tense/disaster/dark/mystery/wonder). Drop your own .mp3 into
 # assets/music/ to override it.
 music: true
+# true = the score shifts mood scene by scene (calm -> tense -> wonder).
+# false = one steady bed for the whole video.
+music_dynamic: true
 music_volume: 0.10
 
 # Seconds per visual cut. Lower = faster, punchier cutting (2.0-3.0 is a good range).
