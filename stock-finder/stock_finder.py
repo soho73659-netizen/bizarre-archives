@@ -80,7 +80,9 @@ def ai_queries(script: str, want: int = 3) -> list[str]:
     prompt = (
         f"Convert this video shot description into exactly {want} short stock-media "
         "search phrases. Reply with ONLY the phrases, one per line, each 2-5 words, "
-        "concrete and visual, no quotes, no numbering, no explanation.\n\n"
+        "concrete and visual, no quotes, no numbering, no explanation. "
+        "Describe the main subject and setting only — never introduce people, "
+        "brands or unrelated objects unless the description asks for them.\n\n"
         f"Description: {script}"
     )
 
@@ -134,6 +136,48 @@ def build_queries(script: str, use_ai: bool, want: int = 3) -> list[str]:
     return [sanitize(q) for q in qs if sanitize(q)] or [sanitize(script)]
 
 
+# --- relevance: keep the on-topic hits, drop the noise ---------------------
+# words that mean "a person is in the frame" — filtered out when a shot is empty
+PEOPLE = ["person", "people", "man", "woman", "men", "women", "crowd", "human",
+          "child", "children", "boy", "girl", "face", "portrait", "couple", "family"]
+
+_EMPTY_CUES = ("empty", "no people", "nobody", "without people", "deserted",
+               "abandoned", "uninhabited", "devoid of people")
+
+
+def key_terms(script: str, limit: int = 12) -> list[str]:
+    """Distinct meaningful words from the script, used to judge relevance."""
+    seen, out = set(), []
+    for w in _words(script):
+        if w not in seen:
+            seen.add(w)
+            out.append(w)
+    return out[:limit]
+
+
+def auto_excludes(script: str) -> list[str]:
+    """If the shot is described as empty, drop people-tagged hits automatically."""
+    s = script.lower()
+    return list(PEOPLE) if any(c in s for c in _EMPTY_CUES) else []
+
+
+def ranked(hits: dict, terms: list[str], excludes: list[str], level: str) -> list[dict]:
+    """Drop excluded hits, score the rest by keyword overlap, most relevant first."""
+    scored = []
+    for h in hits.values():
+        tags = (h.get("tags") or "").lower()
+        if any(x in tags for x in excludes):
+            continue
+        score = sum(1 for t in terms if t in tags)
+        if level == "strict" and score < 2:
+            continue
+        if level == "balanced" and terms and score < 1:
+            continue
+        scored.append((score, h))
+    scored.sort(key=lambda x: -x[0])
+    return [h for _, h in scored]
+
+
 # --- Pixabay calls ---------------------------------------------------------
 @st.cache_data(show_spinner=False, ttl=1800)
 def search_images(key: str, query: str, kind: str, per_page: int, page: int,
@@ -181,7 +225,8 @@ def get_size(hit: dict, quality: str) -> dict:
 
 
 # --- state -----------------------------------------------------------------
-for k, v in {"queries": [], "page": 1, "searched": False}.items():
+for k, v in {"queries": [], "page": 1, "searched": False, "terms": [],
+             "auto_excl": []}.items():
     st.session_state.setdefault(k, v)
 st.session_state.setdefault("media_index", {})  # checkbox key -> (filename, url)
 
@@ -210,6 +255,12 @@ with st.sidebar:
                                  help="Portrait videos are rare; enable to top up the video tab.")
     use_ai = st.checkbox("Use AI to write search phrases", value=True,
                          help="Gemini/Groq if keyed; falls back to keyword extraction automatically.")
+    rel = st.selectbox("Relevance filter", ["balanced", "strict", "off"], index=0,
+                       help="balanced: drop hits matching none of the script's key words. "
+                            "strict: keep only hits matching two or more. off: show everything.")
+    exclude_in = st.text_input("Never show (comma-separated)", "",
+                               help="e.g. people, text, logo. A shot described as "
+                                    "'empty' / 'no people' auto-excludes people.")
     st.divider()
     with st.expander("How to host this free"):
         st.markdown(
@@ -236,6 +287,8 @@ if c1.button("Search", type="primary", use_container_width=True):
     else:
         with st.spinner("Writing search phrases…"):
             st.session_state.queries = build_queries(script, use_ai)
+        st.session_state.terms = key_terms(script)
+        st.session_state.auto_excl = auto_excludes(script)
         st.session_state.page = 1
         st.session_state.searched = True
         st.session_state.media_index = {}
@@ -244,6 +297,8 @@ if c2.button("Clear", use_container_width=True):
     st.session_state.queries = []
     st.session_state.page = 1
     st.session_state.searched = False
+    st.session_state.terms = []
+    st.session_state.auto_excl = []
     st.session_state.media_index = {}
     st.rerun()
 
@@ -397,17 +452,28 @@ if st.session_state.searched and st.session_state.queries:
             return {"under 5s": d < 5, "5–15s": 5 <= d <= 15, "over 15s": d > 15}[dur]
         vids = {i: h for i, h in vids.items() if keep(h)}
 
+    # relevance: score by script keyword overlap, most relevant first, drop the noise
+    terms = st.session_state.get("terms", [])
+    excludes = ([e.strip().lower() for e in exclude_in.split(",") if e.strip()]
+                + st.session_state.get("auto_excl", []))
+    photos = ranked(photos, terms, excludes, rel)
+    illus = ranked(illus, terms, excludes, rel)
+    vids = ranked(vids, terms, excludes, rel)
+    if excludes or rel != "off":
+        st.caption(f"🔎 Relevance **{rel}** · hiding tags: "
+                   f"{', '.join(excludes) if excludes else '—'}")
+
     picked = [k for k in st.session_state.media_index if st.session_state.get(k)]
 
     t1, t2, t3 = st.tabs([f"📷 Photos ({len(photos)})",
                           f"🎨 Illustrations ({len(illus)})",
                           f"🎬 Videos ({len(vids)})"])
     with t1:
-        render_grid([mini_hit(h) for h in photos.values()], "photo")
+        render_grid([mini_hit(h) for h in photos], "photo")
     with t2:
-        render_grid([mini_hit(h) for h in illus.values()], "illus")
+        render_grid([mini_hit(h) for h in illus], "illus")
     with t3:
-        render_videos(list(vids.values()), "vid")
+        render_videos(vids, "vid")
 
     b1, b2, _ = st.columns([1, 1, 4])
     if b1.button(f"🔁 Load more", use_container_width=True):
