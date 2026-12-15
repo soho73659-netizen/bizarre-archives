@@ -1,15 +1,18 @@
-"""Stock Finder — describe what you need, browse matching Pixabay media.
+"""Stock Finder — describe a shot, browse vertical Pixabay media, download what you like.
 
-Paste a script line or shot description, hit Search, and get multiple matching
-photos, illustrations and videos at once. Preview, then download what you like.
+Paste a script line or shot description and it:
+  * turns the text into a few short, Pixabay-legal search phrases (AI first, then a
+    local keyword extractor as a guaranteed fallback),
+  * searches photos, illustrations and videos at once (vertical / portrait only),
+  * shows many results, lets you pick favourites and download them as a ZIP.
 
 Run locally:  streamlit run stock_finder.py
-Online (free): share.streamlit.io -> pick repo/branch -> main file stock-finder/stock_finder.py
 """
 from __future__ import annotations
 
 import io
 import os
+import re
 import zipfile
 
 import requests
@@ -17,6 +20,9 @@ import streamlit as st
 
 IMG_API = "https://pixabay.com/api/"
 VID_API = "https://pixabay.com/api/videos/"
+
+# Pixabay rejects any q longer than this, which is why long scripts returned nothing
+MAX_Q = 100
 
 st.set_page_config(page_title="Stock Finder", page_icon="🔎", layout="wide")
 
@@ -31,97 +37,158 @@ def get_secret(name: str) -> str | None:
     return os.environ.get(name)
 
 
+# --- turning a long script into short search phrases -----------------------
+STOP = {
+    "a", "an", "the", "of", "with", "and", "or", "at", "on", "in", "to", "for",
+    "is", "are", "was", "were", "be", "been", "by", "from", "into", "over",
+    "under", "that", "this", "these", "those", "it", "its", "as", "but", "very",
+    "then", "than", "so", "up", "out", "about", "while", "where", "when", "which",
+}
+
+
+def sanitize(q: str) -> str:
+    """Collapse whitespace and hard-trim to Pixabay's 100-char limit."""
+    return " ".join((q or "").split())[:MAX_Q].strip()
+
+
+def _words(text: str) -> list[str]:
+    return [w for w in re.findall(r"[A-Za-z0-9]+", text.lower())
+            if w not in STOP and len(w) > 2]
+
+
+def local_queries(script: str, want: int = 3) -> list[str]:
+    """Guaranteed offline fallback: split the script into clauses -> short phrases."""
+    clauses = re.split(r"[,.;:!?()\n]|\band\b|\bwith\b|\bwhile\b|\bwhere\b", script)
+    out: list[str] = []
+    for c in clauses:
+        ws = _words(c)
+        if len(ws) >= 2:
+            out.append(" ".join(ws[:6]))
+    if not out:
+        out = [" ".join(_words(script)[:8])]
+    seen, uniq = set(), []
+    for q in out:
+        q = sanitize(q)
+        if q and q not in seen:
+            seen.add(q)
+            uniq.append(q)
+    return uniq[:want] or [sanitize(script)]
+
+
+def ai_queries(script: str, want: int = 3) -> list[str]:
+    """Ask an LLM for short visual phrases. Returns [] on any failure."""
+    prompt = (
+        f"Convert this video shot description into exactly {want} short stock-media "
+        "search phrases. Reply with ONLY the phrases, one per line, each 2-5 words, "
+        "concrete and visual, no quotes, no numbering, no explanation.\n\n"
+        f"Description: {script}"
+    )
+
+    def parse(text: str) -> list[str]:
+        lines = [re.sub(r"^[\-\*\d\.\)\s]+", "", l).strip() for l in text.splitlines()]
+        return [sanitize(l) for l in lines if len(l) >= 3][:want]
+
+    # --- Google Gemini ---
+    gem = get_secret("GEMINI_API_KEY")
+    if gem:
+        for model in ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"):
+            try:
+                r = requests.post(
+                    "https://generativelanguage.googleapis.com/v1beta/models/"
+                    f"{model}:generateContent?key={gem}",
+                    json={"contents": [{"parts": [{"text": prompt}]}]}, timeout=25,
+                )
+                if r.ok:
+                    got = parse(r.json()["candidates"][0]["content"]["parts"][0]["text"])
+                    if got:
+                        return got
+            except Exception:  # noqa: BLE001
+                continue
+
+    # --- Groq ---
+    groq = get_secret("GROQ_API_KEY")
+    if groq:
+        for model in ("llama-3.3-70b-versatile", "llama-3.1-8b-instant"):
+            try:
+                r = requests.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {groq}"},
+                    json={"model": model, "temperature": 0.4,
+                          "messages": [{"role": "user", "content": prompt}]},
+                    timeout=25,
+                )
+                if r.ok:
+                    got = parse(r.json()["choices"][0]["message"]["content"])
+                    if got:
+                        return got
+            except Exception:  # noqa: BLE001
+                continue
+    return []
+
+
+def build_queries(script: str, use_ai: bool, want: int = 3) -> list[str]:
+    """Short Pixabay-safe phrases, AI when available, local always as fallback."""
+    qs = ai_queries(script, want) if use_ai else []
+    if not qs:
+        qs = local_queries(script, want)
+    return [sanitize(q) for q in qs if sanitize(q)] or [sanitize(script)]
+
+
 # --- Pixabay calls ---------------------------------------------------------
 @st.cache_data(show_spinner=False, ttl=1800)
-def search_images(key: str, query: str, kind: str, per_page: int, orientation: str) -> list[dict]:
+def search_images(key: str, query: str, kind: str, per_page: int, page: int,
+                  order: str, min_height: int) -> list[dict]:
     params = {
-        "key": key, "q": query, "image_type": kind, "per_page": per_page,
-        "safesearch": "true", "order": "popular",
+        "key": key, "q": sanitize(query), "image_type": kind,
+        "orientation": "vertical", "per_page": per_page, "page": page,
+        "safesearch": "true", "order": order,
     }
-    if orientation and orientation != "all":
-        params["orientation"] = orientation
+    if min_height:
+        params["min_height"] = min_height
     r = requests.get(IMG_API, params=params, timeout=25)
     r.raise_for_status()
     return r.json().get("hits", [])
 
 
 @st.cache_data(show_spinner=False, ttl=1800)
-def search_videos(key: str, query: str, per_page: int) -> list[dict]:
-    params = {"key": key, "q": query, "per_page": per_page,
-              "safesearch": "true", "order": "popular"}
+def search_videos(key: str, query: str, per_page: int, page: int, order: str) -> list[dict]:
+    params = {"key": key, "q": sanitize(query), "per_page": per_page,
+              "page": page, "safesearch": "true", "order": order}
     r = requests.get(VID_API, params=params, timeout=25)
     r.raise_for_status()
     return r.json().get("hits", [])
 
 
-@st.cache_data(show_spinner=False, max_entries=300)
+@st.cache_data(show_spinner=False, max_entries=400)
 def fetch_bytes(url: str) -> bytes:
-    r = requests.get(url, timeout=90)
+    r = requests.get(url, timeout=120)
     r.raise_for_status()
     return r.content
 
 
 def is_portrait_video(hit: dict) -> bool:
-    """True when Pixabay's video sizes are taller than wide (9:16-ish)."""
-    vids = hit.get("videos", {})
     for k in ("medium", "small", "large", "tiny"):
-        d = vids.get(k) or {}
+        d = hit.get("videos", {}).get(k) or {}
         w, h = d.get("width"), d.get("height")
         if w and h:
             return h > w
     return False
 
 
-# --- optional AI keyword expansion ----------------------------------------
-def ai_keywords(script: str, want: int = 3) -> list[str]:
-    """Turn a long description into a few short stock-search phrases.
+def get_size(hit: dict, quality: str) -> dict:
+    v = hit.get("videos", {})
+    return v.get(quality) or v.get("medium") or v.get("small") or v.get("tiny") or {}
 
-    Uses Groq then Gemini if a key is present; otherwise returns the raw text.
-    """
-    prompt = (
-        "You convert a video description into short stock-media search phrases. "
-        f"Output ONLY {want} phrases, one per line, no numbering, no quotes, "
-        "each 2-5 words, concrete and visual.\n\nDescription:\n" + script
-    )
-    groq = get_secret("GROQ_API_KEY")
-    if groq:
-        try:
-            r = requests.post(
-                "https://api.groq.com/openai/v1/chat/completions",
-                headers={"Authorization": f"Bearer {groq}"},
-                json={"model": "llama-3.1-8b-instant",
-                      "messages": [{"role": "user", "content": prompt}],
-                      "temperature": 0.4},
-                timeout=25,
-            )
-            if r.ok:
-                lines = [l.strip(" -•\t") for l in r.json()["choices"][0]["message"]["content"].splitlines()]
-                lines = [l for l in lines if l]
-                if lines:
-                    return lines[:want]
-        except Exception:  # noqa: BLE001
-            pass
-    gem = get_secret("GEMINI_API_KEY")
-    if gem:
-        try:
-            r = requests.post(
-                "https://generativelanguage.googleapis.com/v1beta/models/"
-                f"gemini-2.0-flash:generateContent?key={gem}",
-                json={"contents": [{"parts": [{"text": prompt}]}]}, timeout=25,
-            )
-            if r.ok:
-                text = r.json()["candidates"][0]["content"]["parts"][0]["text"]
-                lines = [l.strip(" -•\t") for l in text.splitlines() if l.strip()]
-                if lines:
-                    return lines[:want]
-        except Exception:  # noqa: BLE001
-            pass
-    return [script]
+
+# --- state -----------------------------------------------------------------
+for k, v in {"queries": [], "page": 1, "searched": False}.items():
+    st.session_state.setdefault(k, v)
+st.session_state.setdefault("media_index", {})  # checkbox key -> (filename, url)
 
 
 # --- UI --------------------------------------------------------------------
 st.title("🔎 Stock Finder")
-st.caption("Describe the shot in plain words — get matching photos, illustrations and videos from Pixabay.")
+st.caption("Describe the shot — get vertical photos, illustrations and videos from Pixabay.")
 
 with st.sidebar:
     st.header("Settings")
@@ -130,135 +197,188 @@ with st.sidebar:
         st.success("Pixabay key loaded ✓")
     else:
         key_in = st.text_input("Pixabay API key", type="password",
-                               help="Free from pixabay.com/api/docs (paste once, stays in this session)")
-    orientation = "vertical"
+                               help="Free from pixabay.com/api/docs")
     st.caption("📱 Vertical (9:16) only — built for Shorts / Reels / TikTok.")
-    per_page = st.slider("Results per type", 3, 30, 12)
-    use_ai = st.checkbox("Use AI to turn my script into search phrases", value=True,
-                         help="Uses Groq/Gemini if a key is set; otherwise the raw text is searched.")
+
+    per_type = st.slider("Results per search phrase", 5, 50, 15)
+    order = st.selectbox("Sort by", ["popular", "latest"], index=0)
+    min_res = st.selectbox("Min image height", ["any", "1080", "1440", "2160"], index=0)
+    dur = st.selectbox("Video length", ["any", "under 5s", "5–15s", "over 15s"], index=0)
+    show_landscape = st.checkbox("Also show wide videos", value=False,
+                                 help="Portrait videos are rare; enable to top up the video tab.")
+    use_ai = st.checkbox("Use AI to write search phrases", value=True,
+                         help="Gemini/Groq if keyed; falls back to keyword extraction automatically.")
     st.divider()
     with st.expander("How to host this free"):
         st.markdown(
             "1. Push this branch to GitHub.\n"
-            "2. Go to **share.streamlit.io** → *New app*.\n"
-            "3. Repo: yours · Branch: `stock-finder` · Main file: `stock-finder/stock_finder.py`.\n"
-            "4. (Optional) App → *Settings → Secrets*: `PIXABAY_API_KEY = \"...\"`.\n\n"
-            "Free forever on the Community Cloud, and it opens fine on a phone."
+            "2. **share.streamlit.io** → *New app*.\n"
+            "3. Branch `stock-finder` · Main file `stock-finder/stock_finder.py`.\n"
+            "4. *Settings → Secrets*: `PIXABAY_API_KEY`, `GEMINI_API_KEY`.\n\n"
+            "Free on the Community Cloud; opens fine on a phone."
         )
 
 script = st.text_area(
     "What do you need?",
-    placeholder="e.g. A dark stormy sky over a calm lake at dusk, cinematic aerial view",
-    height=110,
+    placeholder="Quiet wide still photograph of a wet, empty cobblestone London alleyway at dusk, "
+                "warm gaslight on damp brick walls, low twilight blue-and-amber tones.",
+    height=120,
 )
 
-col_a, col_b, col_c = st.columns([1, 1, 4])
-run = col_a.button("Search", type="primary", use_container_width=True)
-clear = col_b.button("Clear", use_container_width=True)
-if clear:
-    st.cache_data.clear()
-    st.rerun()
-
-
-def render_images(hits: list[dict], label: str) -> None:
-    if not hits:
-        st.info(f"No {label} found. Try fewer, more concrete words.")
-        return
-    cols = st.columns(3)
-    for i, h in enumerate(hits):
-        with cols[i % 3]:
-            st.image(h["webformatURL"], use_container_width=True)
-            tags = ", ".join(h.get("tags", "").split(", ")[:4])
-            st.caption(f"{tags} · by {h.get('user','?')} · {h.get('downloads',0)} dls")
-            try:
-                data = fetch_bytes(h["largeImageURL"])
-                st.download_button(
-                    "⬇ Download", data=data,
-                    file_name=f"pixabay_{h['id']}.jpg", mime="image/jpeg",
-                    key=f"dl_{label}_{h['id']}", use_container_width=True,
-                )
-            except Exception:  # noqa: BLE001
-                st.link_button("⬇ Open image", h["largeImageURL"], use_container_width=True)
-
-    # one-click bundle of everything on this tab
-    if len(hits) > 1:
-        buf = io.BytesIO()
-        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-            for h in hits:
-                try:
-                    z.writestr(f"pixabay_{h['id']}.jpg", fetch_bytes(h["largeImageURL"]))
-                except Exception:  # noqa: BLE001
-                    continue
-        st.download_button(
-            f"📦 Download all {label} (.zip)", data=buf.getvalue(),
-            file_name=f"{label}.zip", mime="application/zip", key=f"zip_{label}",
-        )
-
-
-def render_videos(hits: list[dict]) -> None:
-    if not hits:
-        st.info("No videos found. Try fewer, more concrete words.")
-        return
-    cols = st.columns(2)
-    for i, h in enumerate(hits):
-        with cols[i % 2]:
-            vids = h.get("videos", {})
-            preview = (vids.get("medium") or vids.get("small") or vids.get("tiny") or {}).get("url")
-            if preview:
-                st.video(preview)
-            secs = h.get("duration", 0)
-            st.caption(f"{h.get('tags','')[:70]} · {secs}s · {h.get('downloads',0)} dls")
-            quality = st.radio("Quality", ["medium", "small", "large"], horizontal=True,
-                               key=f"q_{h['id']}", label_visibility="collapsed")
-            src = (vids.get(quality) or vids.get("medium") or {}).get("url")
-            if src and st.button("Prepare download", key=f"prep_{h['id']}", use_container_width=True):
-                st.session_state[f"vid_{h['id']}"] = fetch_bytes(src)
-            if st.session_state.get(f"vid_{h['id']}"):
-                st.download_button(
-                    "⬇ Download MP4", data=st.session_state[f"vid_{h['id']}"],
-                    file_name=f"pixabay_{h['id']}.mp4", mime="video/mp4",
-                    key=f"vdl_{h['id']}", use_container_width=True,
-                )
-
-
-if run:
+c1, c2, _ = st.columns([1, 1, 4])
+if c1.button("Search", type="primary", use_container_width=True):
     if not key_in:
         st.error("Add your free Pixabay API key in the sidebar first.")
     elif not script.strip():
         st.warning("Describe what you need first.")
     else:
-        queries = ai_keywords(script) if use_ai else [script]
-        st.write(f"Searching for: {' · '.join(f'`{q}`' for q in queries)}")
+        with st.spinner("Writing search phrases…"):
+            st.session_state.queries = build_queries(script, use_ai)
+        st.session_state.page = 1
+        st.session_state.searched = True
+        st.session_state.media_index = {}
+if c2.button("Clear", use_container_width=True):
+    st.cache_data.clear()
+    st.session_state.queries = []
+    st.session_state.page = 1
+    st.session_state.searched = False
+    st.session_state.media_index = {}
+    st.rerun()
 
-        photos: dict[int, dict] = {}
-        illus: dict[int, dict] = {}
-        vids: dict[int, dict] = {}
-        with st.spinner("Searching Pixabay…"):
-            for q in queries:
-                try:
-                    for h in search_images(key_in, q, "photo", per_page, orientation):
+
+def mini_hit(hit: dict) -> dict:
+    """Pixabay image hit -> grid item."""
+    url = hit.get("largeImageURL") or hit.get("webformatURL")
+    return {"id": hit["id"], "thumb": hit.get("webformatURL"), "url": url,
+            "name": f"pixabay_{hit['id']}.jpg", "mime": "image/jpeg",
+            "meta": f"{', '.join(hit.get('tags','').split(', ')[:4])} · "
+                    f"{hit.get('user','?')} · {hit.get('downloads',0)} dls"}
+
+
+def render_grid(items: list[dict], tag: str) -> None:
+    if not items:
+        st.info("Nothing here. Try fewer words, or search a simpler phrase like 'lake' or 'volcano'.")
+        return
+    cols = st.columns(3)
+    for i, it in enumerate(items):
+        with cols[i % 3]:
+            st.image(it["thumb"], use_container_width=True)
+            st.caption(it["meta"])
+            key = f"pick_{tag}_{it['id']}"
+            st.session_state.media_index[key] = (it["name"], it["url"], it["mime"])
+            st.checkbox("⭐ Pick", key=key)
+            st.link_button("⬇ Open / save", it["url"], use_container_width=True)
+
+
+def render_videos(items: list[dict], tag: str) -> None:
+    if not items:
+        st.info("No videos matched. Try a simpler phrase, or enable “Also show wide videos”.")
+        return
+    cols = st.columns(2)
+    for i, hit in enumerate(items):
+        with cols[i % 2]:
+            preview = (hit.get("videos", {}).get("medium") or {}).get("url")
+            if preview:
+                st.video(preview)
+            best = "medium" if hit.get("videos", {}).get("medium") else "small"
+            options = [q for q in ("large", "medium", "small", "tiny") if hit.get("videos", {}).get(q)]
+            quality = st.selectbox(
+                "Download size", options or ["small"],
+                index=min(len(options) - 1, max(0, options.index(best))) if options else 0,
+                key=f"q_{tag}_{hit['id']}",
+                format_func=lambda q: f"{q} — {get_size(hit,q).get('width','?')}×{get_size(hit,q).get('height','?')}",
+                label_visibility="collapsed",
+            )
+            size = get_size(hit, quality)
+            st.caption(f"{hit.get('tags','')[:60]} · {hit.get('duration',0)}s · "
+                       f"{hit.get('downloads',0)} dls{'  ·  wide' if not is_portrait_video(hit) else ''}")
+            key = f"pick_{tag}_{hit['id']}"
+            st.session_state.media_index[key] = (
+                f"pixabay_{hit['id']}.mp4", size.get("url", ""), "video/mp4")
+            st.checkbox("⭐ Pick", key=key)
+            if size.get("url"):
+                st.link_button("⬇ Open / save", size["url"], use_container_width=True)
+
+
+if st.session_state.searched and st.session_state.queries:
+    qs = st.session_state.queries
+    st.markdown("**Search phrases** (edit and re-search if you like):")
+    edited = st.text_area("phrases", value="\n".join(qs), height=90,
+                          label_visibility="collapsed")
+    rc1, rc2, _ = st.columns([1, 1, 4])
+    if rc1.button("Re-search these", use_container_width=True):
+        st.session_state.queries = [sanitize(l) for l in edited.splitlines() if sanitize(l)]
+        st.session_state.page = 1
+        st.session_state.media_index = {}
+        st.rerun()
+
+    photos: dict[int, dict] = {}
+    illus: dict[int, dict] = {}
+    vids: dict[int, dict] = {}
+    err = None
+    with st.spinner(f"Searching Pixabay… (page 1–{st.session_state.page})"):
+        try:
+            for q in st.session_state.queries:
+                for pg in range(1, st.session_state.page + 1):
+                    for h in search_images(key_in, q, "photo", per_type, pg, order,
+                                           int(min_res) if min_res != "any" else 0):
                         photos[h["id"]] = h
-                    for h in search_images(key_in, q, "illustration", per_page, orientation):
+                    for h in search_images(key_in, q, "illustration", per_type, pg, order,
+                                           int(min_res) if min_res != "any" else 0):
                         illus[h["id"]] = h
-                    for h in search_videos(key_in, q, per_page):
+                    for h in search_videos(key_in, q, per_type, pg, order):
                         vids[h["id"]] = h
-                except requests.HTTPError as e:
-                    st.error(f"Pixabay error: {e.response.status_code}. Check your key / quota.")
-                    break
+        except requests.HTTPError as e:
+            err = e
 
-        # Pixabay can't filter videos by orientation, so keep only portrait ones
-        portrait = {i: h for i, h in vids.items() if is_portrait_video(h)}
-        if portrait:
-            vids = portrait
-        elif vids:
-            st.info("No vertical videos for this search — showing other orientations.")
+    if err is not None:
+        code = err.response.status_code
+        hint = (" Check your Pixabay key (invalid keys and over-long phrases both "
+                "return 400)." if code == 400 else " Check your key or quota.")
+        st.error(f"Pixabay error {code}.{hint}")
 
-        t1, t2, t3 = st.tabs([f"📷 Photos ({len(photos)})",
-                              f"🎨 Illustrations ({len(illus)})",
-                              f"🎬 Videos ({len(vids)})"])
-        with t1:
-            render_images(list(photos.values()), "photos")
-        with t2:
-            render_images(list(illus.values()), "illustrations")
-        with t3:
-            render_videos(list(vids.values()))
+    # videos: portrait first; optionally top up with wide ones
+    portrait = {i: h for i, h in vids.items() if is_portrait_video(h)}
+    if show_landscape:
+        wide = {i: h for i, h in vids.items() if not is_portrait_video(h)}
+        vids = {**portrait, **wide}
+    else:
+        vids = portrait
+        if not vids and st.session_state.searched:
+            st.caption("No vertical videos found — tick “Also show wide videos” to see more.")
+
+    # duration filter (client-side; Pixabay has no API for it)
+    if dur != "any":
+        def keep(h: dict) -> bool:
+            d = h.get("duration", 0)
+            return {"under 5s": d < 5, "5–15s": 5 <= d <= 15, "over 15s": d > 15}[dur]
+        vids = {i: h for i, h in vids.items() if keep(h)}
+
+    picked = [k for k in st.session_state.media_index if st.session_state.get(k)]
+
+    t1, t2, t3 = st.tabs([f"📷 Photos ({len(photos)})",
+                          f"🎨 Illustrations ({len(illus)})",
+                          f"🎬 Videos ({len(vids)})"])
+    with t1:
+        render_grid([mini_hit(h) for h in photos.values()], "photo")
+    with t2:
+        render_grid([mini_hit(h) for h in illus.values()], "illus")
+    with t3:
+        render_videos(list(vids.values()), "vid")
+
+    b1, b2, _ = st.columns([1, 1, 4])
+    if b1.button(f"🔁 Load more", use_container_width=True):
+        st.session_state.page += 1
+        st.rerun()
+    if b2.button(f"📦 Download {len(picked)} picks (.zip)", use_container_width=True,
+                 disabled=not picked):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            for k in picked:
+                name, url, _mime = st.session_state.media_index[k]
+                try:
+                    z.writestr(name, fetch_bytes(url))
+                except Exception:  # noqa: BLE001
+                    continue
+        st.download_button("💾 Save ZIP", data=buf.getvalue(),
+                           file_name="pixabay_picks.zip", mime="application/zip")
