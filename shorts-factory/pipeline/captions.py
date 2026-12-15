@@ -1,6 +1,7 @@
 """Build a burned-in caption file (.ass) from edge-tts word timings."""
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 
@@ -10,6 +11,13 @@ def _ts(seconds: float) -> str:
     m = int((seconds % 3600) // 60)
     s = seconds % 60
     return f"{h}:{m:02d}:{s:05.2f}"
+
+
+def _fmt(word: str) -> str:
+    """Highlight tokens that contain a digit (dates, numbers) in accent yellow."""
+    if re.search(r"\d", word):
+        return r"{\c&H00E5FF&}" + word + r"{\c&HFFFFFF&}"
+    return word
 
 
 def _group(words: list[dict], max_words: int = 4, max_chars: int = 20) -> list[list[dict]]:
@@ -47,7 +55,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     for line in _group(words):
         start = line[0]["start"]
         end = max(line[-1]["end"], start + 0.4)
-        text = " ".join(w["word"] for w in line).replace("\n", " ").strip()
+        text = " ".join(_fmt(w["word"]) for w in line).replace("\n", " ").strip()
         rows.append(f"Dialogue: 0,{_ts(start)},{_ts(end)},Cap,,0,0,0,,{text}")
 
     out_path.write_text(header + "\n".join(rows) + "\n", encoding="utf-8")

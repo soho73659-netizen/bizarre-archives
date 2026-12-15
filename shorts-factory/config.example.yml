@@ -24,3 +24,10 @@ captions_font: "DejaVu Sans"
 
 # Background music is optional. Drop an .mp3 into assets/music/ to enable it.
 music_volume: 0.10
+
+# Seconds per visual cut. Lower = faster, punchier cutting (2.0-3.0 is a good range).
+clip_len: 2.6
+
+# Free sound design: generated transition whoosh + hook impact (no assets needed).
+sfx: true
+sfx_volume: 0.5

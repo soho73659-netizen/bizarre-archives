@@ -12,7 +12,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from pipeline import assemble, captions, script_gen, tts, visuals
+from pipeline import assemble, captions, script_gen, sfx, tts, visuals
 from pipeline.config import ROOT, Config
 
 
@@ -26,6 +26,7 @@ def build(cfg: Config, upload: bool) -> Path:
 
     voice, rate = cfg["voice"], cfg["rate"]
     width, height, fps = cfg["width"], cfg["height"], cfg["fps"]
+    clip_len = float(cfg.get("clip_len") or 2.6)
 
     # 1. Script -----------------------------------------------------------------
     script = script_gen.generate(cfg)
@@ -49,26 +50,46 @@ def build(cfg: Config, upload: bool) -> Path:
         offset += dur
     print(f"[2/6] voiceover done ({offset:.1f}s total)")
 
-    # 3. Visuals ----------------------------------------------------------------
-    images = visuals.get_scene_visuals(cfg, script["scenes"], work / "images")
-
-    # 4. Segments ---------------------------------------------------------------
-    segments = []
-    for i, (img, dur) in enumerate(zip(images, durations)):
-        seg = work / f"seg_{i:02d}.mp4"
-        assemble.build_segment(img, dur + 0.25, seg, width, height, fps)
-        segments.append(seg)
+    # 3-4. Visuals: several moving cuts per scene, then concat -------------------
+    media_dir = work / "media"
+    used: set = set()
+    segments: list[Path] = []
+    cut_times: list[float] = []
+    t = 0.0
+    direction = 1
+    for i, (scene, dur) in enumerate(zip(script["scenes"], durations)):
+        scene_len = dur + 0.25
+        cuts = max(1, int(round(scene_len / clip_len)))
+        media = visuals.get_media_for_scene(cfg, scene, cuts, media_dir, f"s{i}", used)
+        cut = scene_len / cuts
+        for j in range(cuts):
+            seg = work / f"seg_{i:02d}_{j:02d}.mp4"
+            assemble.build_segment(media[j], cut, seg, width, height, fps, direction)
+            direction = -direction
+            if not (i == 0 and j == 0):
+                cut_times.append(t)
+            segments.append(seg)
+            t += cut
     silent = assemble.concat_video(segments, work / "silent.mp4")
-    print("[3/6] visual timeline built")
+    print(f"[3/6] visual timeline built ({len(segments)} cuts, {t:.1f}s)")
 
     # 5. Audio + captions, then final mux ---------------------------------------
     voice_track = assemble.build_audio(audio_paths, work / "voice.wav")
     ass = captions.build_ass(words, work / "captions.ass", width, height,
                              font=cfg["captions_font"])
+
+    sfx_events: list[tuple[Path, int]] = []
+    if cfg.get("sfx", True):
+        lib = sfx.ensure(work / "sfx")
+        sfx_events.append((lib["boom"], 60))
+        sfx_events.extend((lib["whoosh"], int(ct * 1000)) for ct in cut_times)
+
     out = out_dir / "short.mp4"
     assemble.finalize(silent, voice_track, ass, out,
                       music_dir=ROOT / "assets" / "music",
-                      music_volume=cfg["music_volume"])
+                      music_volume=cfg["music_volume"],
+                      sfx_events=sfx_events,
+                      sfx_volume=cfg["sfx_volume"])
     print(f"[4/6] rendered {out}")
 
     # 6. Metadata + optional upload --------------------------------------------
