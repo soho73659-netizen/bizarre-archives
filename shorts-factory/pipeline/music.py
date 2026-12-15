@@ -53,12 +53,11 @@ _CUES = {
     "tense": ["missile", "war", "nuclear", "alarm", "attack", "threat", "danger",
               "crisis", "emergency", "seized", "invasion", "retaliate", "explosion",
               "explode", "weapon", "seconds"],
-    "disaster": ["flood", "lake", "drain", "drained", "swallow", "swallowed", "sink",
-                 "sank", "volcano", "eruption", "collapse", "earthquake", "storm",
-                 "hurricane", "tsunami", "meltdown", "leak", "erupt"],
-    "wonder": ["born", "appear", "appeared", "discover", "island", "survive", "survived",
-               "miracle", "saved", "hope", "amazing", "newest", "scientists", "life",
-               "suddenly"],
+    "disaster": ["flood", "drain", "drained", "swallow", "swallowed", "sink", "sank",
+                 "volcano", "eruption", "erupt", "collapse", "earthquake", "storm",
+                 "hurricane", "tsunami", "meltdown", "devastat", "catastroph"],
+    "wonder": ["born", "discover", "survive", "survived", "miracle", "saved", "hope",
+               "amazing", "unbelievable", "new life", "thriving"],
     "mystery": ["mystery", "mysterious", "secret", "unknown", "disappear", "disappeared",
                 "vanish", "strange", "unexplained", "legend", "hidden", "puzzl"],
 }
@@ -68,19 +67,28 @@ def _run(cmd: list[str]) -> None:
     subprocess.run(cmd, check=True, capture_output=True, text=True)
 
 
-def detect_mood(script: dict) -> str:
-    """Pick a mood from the script's wording."""
-    text = " ".join(
-        [script.get("title", ""), script.get("description", "")]
-        + [s.get("text", "") for s in script.get("scenes", [])]
-    ).lower()
+def _mood_from_text(text: str) -> str:
+    text = (text or "").lower()
     scores = {mood: sum(text.count(cue) for cue in cues) for mood, cues in _CUES.items()}
     best = max(scores, key=scores.get)
     if scores[best] == 0:
         return "mystery"
-    # ties go to the first-declared meaningful mood
     top = [m for m, v in scores.items() if v == scores[best]]
     return "mystery" if len(top) > 1 else best
+
+
+def detect_mood(script: dict) -> str:
+    """Pick a mood from the whole script's wording."""
+    text = " ".join(
+        [script.get("title", ""), script.get("description", "")]
+        + [s.get("text", "") for s in script.get("scenes", [])]
+    )
+    return _mood_from_text(text)
+
+
+def scene_mood(text: str) -> str:
+    """Mood for a single scene's narration text."""
+    return _mood_from_text(text)
 
 
 def _chord(root: float, intervals: list[int]) -> list[float]:
@@ -94,12 +102,11 @@ def _render(spec: dict, out: Path) -> None:
         inputs += ["-f", "lavfi", "-i", f"sine=frequency={f}:duration={DURATION:.0f}"]
     n = len(freqs)
     chain = "".join(f"[{i}:a]" for i in range(n))
-    fade_out = DURATION - 3
+    # no baked fades: seamless when looped or crossfaded into a score
     fc = (
         f"{chain}amix=inputs={n}:normalize=0,volume=0.4,"
         f"tremolo=f={spec['tremolo']}:d=0.4,lowpass=f={spec['lowpass']},"
-        f"aecho=0.8:0.8:{spec['echo']}:0.4,"
-        f"afade=t=in:d=2.5,afade=t=out:st={fade_out:.0f}:d=3[a]"
+        f"aecho=0.8:0.8:{spec['echo']}:0.4[a]"
     )
     _run(["ffmpeg", "-y", *inputs, "-filter_complex", fc, "-map", "[a]",
           "-ar", "44100", "-ac", "2", "-b:a", "128k", str(out)])
@@ -127,3 +134,50 @@ def ensure(mood: str, out_dir: Path) -> Path:
                   "-b:a", "64k", str(silent)])
         tracks = [silent]
     return random.choice(tracks)
+
+
+XFADE = 2.0
+
+
+def build_score(scenes: list[dict], scene_lens: list[float], out_dir: Path) -> tuple[Path | None, list[str]]:
+    """Build one continuous score whose mood follows the story scene by scene.
+
+    Each scene gets a bed matching its own narration, crossfaded into the next,
+    so the music shifts (e.g. calm -> tense -> wonder) as the video progresses.
+    Returns the track path and the per-scene moods chosen.
+    """
+    out_dir.mkdir(parents=True, exist_ok=True)
+    moods: list[str] = []
+    beds: list[Path] = []
+    for scene in scenes:
+        mood = scene_mood(scene.get("text", ""))
+        moods.append(mood)
+        beds.append(ensure(mood, out_dir))
+
+    if not beds:
+        return None, moods
+    if len(beds) == 1:
+        return beds[0], moods
+
+    inputs: list[str] = []
+    for bed in beds:
+        inputs += ["-stream_loop", "-1", "-i", str(bed)]
+
+    seg_lens = [d + XFADE for d in scene_lens]
+    parts = [
+        f"[{i}:a]atrim=0:{seg_lens[i]:.3f},asetpts=N/SR/TB[s{i}]"
+        for i in range(len(beds))
+    ]
+
+    prev = "[s0]"
+    for i in range(1, len(beds)):
+        parts.append(f"{prev}[s{i}]acrossfade=d={XFADE}[c{i}]")
+        prev = f"[c{i}]"
+
+    total = sum(seg_lens) - (len(beds) - 1) * XFADE
+    parts.append(f"{prev}afade=t=in:d=2,afade=t=out:st={max(0.0, total - 3):.2f}:d=3[out]")
+
+    score = out_dir / "score.mp3"
+    _run(["ffmpeg", "-y", *inputs, "-filter_complex", ";".join(parts),
+          "-map", "[out]", "-ar", "44100", "-ac", "2", "-b:a", "128k", str(score)])
+    return score, moods

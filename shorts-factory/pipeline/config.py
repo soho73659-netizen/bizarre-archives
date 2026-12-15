@@ -18,6 +18,7 @@ DEFAULTS = {
     "fps": 30,
     "captions_font": "DejaVu Sans",
     "music": True,
+    "music_dynamic": True,
     "music_volume": 0.10,
     "clip_len": 2.6,
     "sfx": True,

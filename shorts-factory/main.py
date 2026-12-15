@@ -84,14 +84,19 @@ def build(cfg: Config, upload: bool) -> Path:
         sfx_events.append((lib["boom"], 60))
         sfx_events.extend((lib["whoosh"], int(ct * 1000)) for ct in cut_times)
 
-    # background music: your own track wins, otherwise pick a mood-matched bed
+    # background music: your own track wins, otherwise build/pick a bed
     track = assemble._pick_music(ROOT / "assets" / "music")
     if track is not None:
         print(f"[music] using your track: {track.name}")
     elif cfg.get("music", True):
-        mood = music.detect_mood(script)
-        track = music.ensure(mood, work / "music")
-        print(f"[music] built-in '{mood}' bed: {track.name}")
+        scene_lens = [d + 0.25 for d in durations]
+        if cfg.get("music_dynamic", True):
+            track, moods = music.build_score(script["scenes"], scene_lens, work / "music")
+            print(f"[music] dynamic score: {' -> '.join(moods)}")
+        else:
+            mood = music.detect_mood(script)
+            track = music.ensure(mood, work / "music")
+            print(f"[music] built-in '{mood}' bed: {track.name}")
 
     out = out_dir / "short.mp4"
     assemble.finalize(silent, voice_track, ass, out,
