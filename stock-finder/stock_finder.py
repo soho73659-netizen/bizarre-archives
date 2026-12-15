@@ -366,7 +366,7 @@ script = st.text_area(
 )
 
 c1, c2, _ = st.columns([1, 1, 4])
-if c1.button("Search", type="primary", use_container_width=True):
+if c1.button("Search", type="primary", width="stretch"):
     if not key_in:
         st.error("Add your free Pixabay API key in the sidebar first.")
     elif not script.strip():
@@ -378,7 +378,7 @@ if c1.button("Search", type="primary", use_container_width=True):
         st.session_state.searched = True
         st.session_state.make_zip = False
         st.session_state.media_index = {}
-if c2.button("Clear", use_container_width=True):
+if c2.button("Clear", width="stretch"):
     st.cache_data.clear()
     st.session_state.groups = []
     st.session_state.page = 1
@@ -430,7 +430,7 @@ def render_grid(items: list[dict], tag: str) -> None:
     for i, it in enumerate(items):
         with cols[i % 3]:
             # ~640px preview is clear but light; full quality loads on demand
-            st.image(it["preview"], use_container_width=True)
+            st.image(it["preview"], width="stretch")
             st.caption(it["meta"])
             key = f"pick_{tag}_{it['id']}"
             st.session_state.media_index[key] = {
@@ -440,18 +440,18 @@ def render_grid(items: list[dict], tag: str) -> None:
             open_key = f"open_{tag}_{it['id']}"
             st.button(("🔽 Low-data preview" if st.session_state.get(open_key)
                        else "🔍 View full quality"),
-                      key=f"btn_{open_key}", use_container_width=True,
+                      key=f"btn_{open_key}", width="stretch",
                       on_click=_toggle, args=(open_key,))
             if st.session_state.get(open_key):
-                st.image(it["full"], use_container_width=True)
+                st.image(it["full"], width="stretch")
             dl_key = f"dl_{tag}_{it['id']}"
-            st.button("⬇ Download file", key=f"btn_{dl_key}", use_container_width=True,
+            st.button("⬇ Download file", key=f"btn_{dl_key}", width="stretch",
                       on_click=_toggle, args=(dl_key,))
             if st.session_state.get(dl_key):
                 try:
                     st.download_button(f"💾 Save {it['name']}", data=fetch_bytes(it["best"]),
                                        file_name=it["name"], mime=it["mime"],
-                                       key=f"save_{dl_key}", use_container_width=True)
+                                       key=f"save_{dl_key}", width="stretch")
                 except Exception:  # noqa: BLE001
                     st.warning("Couldn't fetch the file just now — try again.")
 
@@ -490,10 +490,10 @@ def render_videos(items: list[dict], tag: str) -> None:
                 "credit": f"{hit.get('user','?')} · Pixabay (video)"}
             st.checkbox("⭐ Pick", key=key)
             st.button(("🔽 Low-data preview" if full else "🔍 View full quality"),
-                      key=f"btn_{open_key}", use_container_width=True,
+                      key=f"btn_{open_key}", width="stretch",
                       on_click=_toggle, args=(open_key,))
             dl_key = f"dl_{tag}_{hit['id']}"
-            st.button("⬇ Download file", key=f"btn_{dl_key}", use_container_width=True,
+            st.button("⬇ Download file", key=f"btn_{dl_key}", width="stretch",
                       on_click=_toggle, args=(dl_key,),
                       disabled=not size.get("url"))
             if st.session_state.get(dl_key) and size.get("url"):
@@ -502,7 +502,7 @@ def render_videos(items: list[dict], tag: str) -> None:
                                        data=fetch_bytes(size["url"]),
                                        file_name=f"pixabay_{hit['id']}.mp4",
                                        mime="video/mp4", key=f"save_{dl_key}",
-                                       use_container_width=True)
+                                       width="stretch")
                 except Exception:  # noqa: BLE001
                     st.warning("Couldn't fetch the file just now — try again.")
 
@@ -575,7 +575,7 @@ if st.session_state.searched and st.session_state.groups:
         edited = st.text_area("phrases", value="\n".join(groups[0]["queries"]), height=90,
                               label_visibility="collapsed")
         rc1, rc2, _ = st.columns([1, 1, 4])
-        if rc1.button("Re-search these", use_container_width=True):
+        if rc1.button("Re-search these", width="stretch"):
             groups[0]["queries"] = [sanitize(l) for l in edited.splitlines() if sanitize(l)]
             st.session_state.groups = groups
             st.session_state.page = 1
@@ -611,11 +611,11 @@ if st.session_state.searched and st.session_state.groups:
     picked = [k for k in st.session_state.media_index if st.session_state.get(k)]
 
     b1, b2, _ = st.columns([1, 1, 4])
-    if b1.button("🔁 Load more", use_container_width=True):
+    if b1.button("🔁 Load more", width="stretch"):
         st.session_state.page += 1
         st.rerun()
     with b2:
-        if st.button(f"📦 Download {len(picked)} picks (.zip)", use_container_width=True,
+        if st.button(f"📦 Download {len(picked)} picks (.zip)", width="stretch",
                      disabled=not picked):
             st.session_state.make_zip = True
         if picked and st.session_state.make_zip:
@@ -629,7 +629,7 @@ if st.session_state.searched and st.session_state.groups:
                         continue
             st.download_button("💾 Save ZIP", data=buf.getvalue(),
                                file_name="pixabay_picks.zip", mime="application/zip",
-                               use_container_width=True)
+                               width="stretch")
 
     if picked:
         with st.expander(f"ℹ️ Credits for {len(picked)} picks"):
