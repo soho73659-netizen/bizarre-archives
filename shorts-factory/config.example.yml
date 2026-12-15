@@ -1,0 +1,26 @@
+# Copy this file to config.yml and edit. Every value is optional.
+# If config.yml is missing, built-in defaults are used.
+
+# Leave topic empty ("") to auto-pick one from the built-in topic bank.
+topic: ""
+
+# Narration voice. Any edge-tts voice id works.
+# Nice documentary voices: en-US-GuyNeural, en-US-BrianNeural, en-GB-RyanNeural
+voice: "en-US-GuyNeural"
+
+# Speaking speed, e.g. "+0%", "+10%", "-5%"
+rate: "+0%"
+
+# How many scenes the LLM should write (5-8 is good for a Short)
+scenes: 6
+
+# Video geometry (vertical 9:16 for Shorts)
+width: 1080
+height: 1920
+fps: 30
+
+# Caption font (must exist on the runner; DejaVu Sans ships with the workflow)
+captions_font: "DejaVu Sans"
+
+# Background music is optional. Drop an .mp3 into assets/music/ to enable it.
+music_volume: 0.10
