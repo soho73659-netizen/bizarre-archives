@@ -1,0 +1,7 @@
+export function greeting(): string {
+    return "Hello, Gizlang!";
+}
+
+function main(): void {
+    console.log(greeting());
+}

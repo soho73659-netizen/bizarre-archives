@@ -1,0 +1,7 @@
+import {expect, test} from "gizlang/test";
+import {greeting} from "./main.giz";
+
+// giz test runs each test of each *.test.giz file, as vitest does.
+test("greeting", () => {
+    expect(greeting()).toBe("Hello, Gizlang!");
+});
